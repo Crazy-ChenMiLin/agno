@@ -235,6 +235,8 @@ psycopg==3.3.4
     # via agno
 psycopg-binary==3.3.4
     # via psycopg
+PyMySQL==1.1.1
+    # via agentos (db/mysql_engine.py — mysql+pymysql driver)
 py-key-value-aio==0.4.5
     # via fastmcp-slim
 pycparser==3.0
