@@ -1,0 +1,80 @@
+name: Deploy AgentOS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-agentos
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger 1Panel deploy and verify rollout
+        env:
+          PANEL_URL: ${{ secrets.PANEL_URL }}
+          PANEL_API_KEY: ${{ secrets.PANEL_API_KEY }}
+          PANEL_DEPLOY_CRON_ID: ${{ secrets.PANEL_DEPLOY_CRON_ID }}
+          HEALTH_URL: https://agent.chenmilin.xyz/health
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, time, urllib.request
+
+          health_url = os.environ["HEALTH_URL"]
+          panel_url = os.environ["PANEL_URL"].rstrip("/")
+          api_key = os.environ["PANEL_API_KEY"]
+          cron_id = int(os.environ["PANEL_DEPLOY_CRON_ID"])
+
+          def fetch_health():
+              req = urllib.request.Request(health_url, headers={"User-Agent": "Mozilla/5.0"})
+              with urllib.request.urlopen(req, timeout=10) as r:
+                  return json.loads(r.read().decode())
+
+          before_ts = None
+          try:
+              before = fetch_health()
+              before_ts = before.get("instantiated_at")
+              print("Health before deploy:", before)
+          except Exception as e:
+              print("Health before deploy unavailable (continuing):", e)
+
+          ts = str(int(time.time()))
+          token = hashlib.md5(f"1panel{api_key}{ts}".encode()).hexdigest()
+          req = urllib.request.Request(
+              f"{panel_url}/api/v2/cronjobs/handle",
+              data=json.dumps({"id": cron_id}).encode(),
+              headers={
+                  "1Panel-Token": token,
+                  "1Panel-Timestamp": ts,
+                  "Content-Type": "application/json",
+                  "User-Agent": "github-actions-deploy/1.0",
+              },
+              method="POST",
+          )
+          with urllib.request.urlopen(req, timeout=20) as r:
+              res = json.loads(r.read().decode())
+              print("1Panel trigger response:", res)
+              if res.get("code") != 200:
+                  raise SystemExit(f"1Panel returned error: {res}")
+
+          # Wait until the new container comes up (instantiated_at changes) and responds healthy.
+          deadline = time.time() + 180
+          while time.time() < deadline:
+              time.sleep(5)
+              try:
+                  cur = fetch_health()
+                  cur_ts = cur.get("instantiated_at")
+                  if cur.get("status") == "ok" and (before_ts is None or cur_ts != before_ts):
+                      print("New deployment live and healthy:", cur)
+                      raise SystemExit(0)
+                  print("Still waiting for rollout...", cur_ts)
+              except SystemExit:
+                  raise
+              except Exception as e:
+                  print("Container restarting / health unavailable:", e)
+
+          raise SystemExit("Timed out waiting for new deployment to become healthy")
+          PY
