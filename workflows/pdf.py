@@ -87,6 +87,24 @@ def render_resume_pdf(text: str, title: str) -> bytes:
     return data
 
 
+def _dedupe_parts(*values: object) -> list[str]:
+    """合并标题片段，去掉重复内容。
+
+    模型常把公司/学校名同时写进 heading 和 organization，直接拼接会出现
+    "某科技有限公司 / 后端工程师 · 某科技有限公司"。这里丢弃已经出现在前面片段
+    里的值（相等或作为子串）。
+    """
+    parts: list[str] = []
+    for value in values:
+        text = "" if value is None else str(value).strip()
+        if not text:
+            continue
+        if any(text == existing or text in existing for existing in parts):
+            continue
+        parts.append(text)
+    return parts
+
+
 def draft_to_text(draft: BaseModel | dict | str) -> str:
     """把结构化草稿转成 PDF 段落文本（空行分隔）。"""
     if isinstance(draft, BaseModel):
@@ -121,8 +139,7 @@ def draft_to_text(draft: BaseModel | dict | str) -> str:
         for item in items:
             if not isinstance(item, dict):
                 continue
-            parts = (item.get("heading"), item.get("organization"), item.get("period"))
-            para(" · ".join(str(part) for part in parts if part))
+            para(" · ".join(_dedupe_parts(item.get("heading"), item.get("organization"), item.get("period"))))
             for point in item.get("points") or []:
                 para(f"- {point}")
     if data.get("skills"):
