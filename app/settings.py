@@ -10,10 +10,10 @@ from os import getenv
 from agno.models.openai import OpenAILike
 
 # OpenAI-compatible base URL for the platform's LLM.
-# Uses WeChat's OpenAI-compatible endpoint. Override via AGENTOS_OPENAI_BASE_URL.
-BASE_URL = getenv("AGENTOS_OPENAI_BASE_URL", "https://chatapi.weixin.qq.com/openai/v1")
-# Model name on this OpenAI-compatible endpoint is case-sensitive: "Deepseek-v4-flash".
-MODEL_ID = getenv("AGENTOS_OPENAI_MODEL", "Deepseek-v4-flash")
+# Defaults to the self-hosted gateway. Override via AGENTOS_OPENAI_BASE_URL or OPENAI_BASE_URL.
+BASE_URL = getenv("AGENTOS_OPENAI_BASE_URL") or getenv("OPENAI_BASE_URL") or "https://api.chenmilin.xyz/v1"
+# Default model alias on the OpenAI-compatible endpoint. Override via AGENTOS_OPENAI_MODEL.
+MODEL_ID = getenv("AGENTOS_OPENAI_MODEL", "free/hy4flash-free")
 
 
 def default_model() -> OpenAILike:

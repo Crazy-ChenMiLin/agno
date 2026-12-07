@@ -1,0 +1,66 @@
+# Standalone server deployment compose (AgentOS + PgVector + Cloudflare Tunnel).
+# Usage:
+#   docker compose -f compose.deploy.yaml up -d --build
+#
+# Secrets and runtime overrides live in .env on the server (never committed):
+#   OPENAI_API_KEY, OPENAI_BASE_URL, AGENTOS_OPENAI_BASE_URL, AGENTOS_OPENAI_MODEL,
+#   AGENTOS_URL, RUNTIME_ENV, DB_PASS, TUNNEL_TOKEN, JWT_VERIFICATION_KEY (when prd).
+services:
+  agentos-db:
+    image: agnohq/pgvector:18
+    container_name: agentos-db
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    environment:
+      POSTGRES_USER: ${DB_USER:-ai}
+      POSTGRES_PASSWORD: ${DB_PASS:-ai}
+      POSTGRES_DB: ${DB_DATABASE:-ai}
+    networks:
+      - agentos
+
+  agentos-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: agentos-api
+    image: ${IMAGE_NAME:-agentos}:${IMAGE_TAG:-latest}
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      RUNTIME_ENV: ${RUNTIME_ENV:-dev}
+      AGNO_DEBUG: ${AGNO_DEBUG:-False}
+      WAIT_FOR_DB: "True"
+      AGENTOS_URL: ${AGENTOS_URL:-https://agent.chenmilin.xyz}
+      DB_HOST: agentos-db
+      DB_PORT: 5432
+      DB_USER: ${DB_USER:-ai}
+      DB_PASS: ${DB_PASS:-ai}
+      DB_DATABASE: ${DB_DATABASE:-ai}
+    depends_on:
+      - agentos-db
+    networks:
+      - agentos
+
+  agentos-tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: agentos-tunnel
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run --token ${TUNNEL_TOKEN}
+    depends_on:
+      - agentos-api
+    networks:
+      - agentos
+
+networks:
+  agentos:
+
+volumes:
+  pgdata:
