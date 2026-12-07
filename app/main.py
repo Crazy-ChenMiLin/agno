@@ -18,6 +18,7 @@ from app.interfaces import attach_interfaces, mcp_auth
 from app.registry import registry, shared_knowledge, shared_learning
 from app.settings import manager_model
 from db import get_postgres_db
+from workflows.resume import resume_workflow
 
 runtime_env = getenv("RUNTIME_ENV", "prd")
 agentos_url = getenv("AGENTOS_URL", "http://127.0.0.1:8000")
@@ -46,6 +47,9 @@ agent_os = AgentOS(
         post_analytics,
         # create_claude_engineer(),
         # create_codex_engineer(),
+    ],
+    workflows=[
+        resume_workflow,
     ],
     registry=registry,
     config=str(agentos_root / "app" / "config.yaml"),

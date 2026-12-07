@@ -25,3 +25,8 @@ manifest:
       - "Inspect the repository and summarize its setup, validation, and test commands without changing files."
       - "Review the development scripts for broken assumptions and unnecessary complexity. Recommend focused fixes without editing files."
       - "Run the documented local checks and fix the first reproducible failure with the smallest change. Report what you changed and verified."
+  resume-builder:
+    description: "把岗位 JD 和简历生成证据可追溯、逐条核验并评分的中文简历草稿与 PDF。"
+    quick_prompts:
+      - "我下面粘岗位 JD，同时上传我的简历文件，请生成优化后的简历草稿和 PDF。"
+      - "拆解这个 JD 的要求，并告诉我我的简历哪些点有证据支撑、哪些缺失。"

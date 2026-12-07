@@ -1,0 +1,400 @@
+"""
+Resume Builder Workflow
+=======================
+
+流水线（6 次模型调用 + 若干纯函数步骤）：
+
+    提取JD文本 -> JD拆解 -> 准备简历文本 -> 简历解析 -> 准备匹配输入 -> 证据匹配
+    -> 准备核验输入 -> 逐条事实核验 -> 审计事实证据 -> 准备评分输入 -> 评分
+    -> 校正综合分 -> 准备草稿输入 -> 结构化草稿 -> 渲染PDF并布局检查
+
+设计原则：**"可信不可信"由代码判定，不由模型自述**。
+
+- 模型负责理解（拆解、匹配、核验、打分、写稿）；
+- ``workflows/evidence.py`` 负责裁决：引文必须能在简历原文里找到、覆盖率与
+  综合分由代码复算、草稿数字必须能在原文中找到、每个 JD 条目必有核验卡；
+- ``workflows/pdf.py`` 负责渲染并回读 PDF 做布局检查。
+
+因此最终结论（支撑率、综合分、布局是否通过）都可以被审计复现。
+"""
+
+import json
+from io import BytesIO
+from typing import Any
+from uuid import uuid4
+
+from agno.media import File
+from agno.workflow.step import Step
+from agno.workflow.types import StepInput, StepOutput
+from agno.workflow.workflow import Workflow
+from pydantic import BaseModel
+
+from agents.resume import (
+    draft_agent,
+    jd_agent,
+    match_agent,
+    resume_parse_agent,
+    score_agent,
+    verify_agent,
+)
+from db import get_postgres_db
+from workflows import evidence, pdf
+
+# 步骤名：函数步骤靠名字取上游结构化输出
+STEP_JD_TEXT = "提取JD文本"
+STEP_JD = "JD拆解"
+STEP_RESUME_TEXT = "准备简历文本"
+STEP_RESUME = "简历解析"
+STEP_MATCH_PREP = "准备匹配输入"
+STEP_MATCH = "证据匹配"
+STEP_VERIFY_PREP = "准备核验输入"
+STEP_VERIFY = "逐条事实核验"
+STEP_AUDIT = "审计事实证据"
+STEP_SCORE_PREP = "准备评分输入"
+STEP_SCORE = "评分"
+STEP_SCORE_AUDIT = "校正综合分"
+STEP_DRAFT_PREP = "准备草稿输入"
+STEP_DRAFT = "结构化草稿"
+STEP_RENDER = "渲染PDF并布局检查"
+
+_VERDICTS = {"verified", "uncertain", "contradicted", "missing"}
+
+
+# ===========================================================================
+# 输入与内容读取
+# ===========================================================================
+
+
+def _request_field(step_input: StepInput, field: str, default: str = "") -> str:
+    """读取工作流输入字段。
+
+    不设 input_schema：聊天入口直接粘 JD 纯文本时按 JD 原文处理；API 传 dict
+    或 JSON 字符串时按字段取值。两条入口都不会被上游校验拦掉。
+    """
+    raw = step_input.input
+    if isinstance(raw, BaseModel):
+        value = getattr(raw, field, None)
+    elif isinstance(raw, dict):
+        value = raw.get(field)
+    elif isinstance(raw, str):
+        text = raw.strip()
+        try:
+            parsed = json.loads(text)
+        except ValueError, TypeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            value = parsed.get(field)
+        elif field == "jd_text":
+            value = text
+        else:
+            value = None
+    else:
+        value = None
+    return default if value is None else str(value)
+
+
+def _as_dict(content: Any) -> dict[str, Any]:
+    """把步骤内容统一成 dict（模型解析失败时返回空 dict，让流水线降级而不是崩）。"""
+    if isinstance(content, BaseModel):
+        return content.model_dump(exclude_none=True)
+    if isinstance(content, dict):
+        return content
+    return {}
+
+
+def _step_dict(step_input: StepInput, name: str) -> dict[str, Any]:
+    return _as_dict(step_input.get_step_content(name))
+
+
+def _to_json(content: Any) -> str:
+    if content is None:
+        return "{}"
+    if isinstance(content, BaseModel):
+        return content.model_dump_json(indent=2, exclude_none=True)
+    if isinstance(content, (dict, list)):
+        return json.dumps(content, indent=2, ensure_ascii=False, default=str)
+    return str(content)
+
+
+def _requirements(jd: dict[str, Any]) -> list[evidence.JdRequirement]:
+    items = []
+    for item in jd.get("items") or []:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        items.append(
+            evidence.JdRequirement(
+                id=str(item["id"]),
+                requirement=str(item.get("requirement") or ""),
+                must_have=bool(item.get("must_have")),
+            )
+        )
+    return items
+
+
+def _cards_from(audit: dict[str, Any]) -> list[evidence.AuditedCard]:
+    cards: list[evidence.AuditedCard] = []
+    for card in audit.get("cards") or []:
+        if not isinstance(card, dict) or not card.get("requirement_id"):
+            continue
+        payload = dict(card)
+        if payload.get("verdict") not in _VERDICTS:
+            payload["verdict"] = "uncertain"
+        try:
+            cards.append(evidence.AuditedCard(**payload))
+        except Exception:  # noqa: BLE001 - 坏卡片跳过，不阻塞流水线
+            continue
+    return cards
+
+
+def _extract_file_text(files: Any) -> str:
+    """确定性抽取附件文本：PDF 用 pypdf，文本直接解码；图片交给多模态模型。"""
+    parts: list[str] = []
+    for file in files or []:
+        name = getattr(file, "filename", None) or getattr(file, "name", None) or "attachment"
+        content = getattr(file, "content", None)
+        if content is None:
+            continue
+        if isinstance(content, str):
+            parts.append(f"=== {name} ===\n{content}")
+            continue
+        if isinstance(content, (bytes, bytearray)):
+            data = bytes(content)
+            if data[:5] == b"%PDF-":
+                try:
+                    from pypdf import PdfReader
+
+                    reader = PdfReader(BytesIO(data))
+                    text = "\n".join((page.extract_text() or "") for page in reader.pages)
+                    parts.append(f"=== {name} ===\n{text}")
+                except Exception as exc:  # noqa: BLE001
+                    parts.append(f"=== {name} ===\n[PDF 解析失败: {exc}]")
+                continue
+            for encoding in ("utf-8", "gb18030"):
+                try:
+                    parts.append(f"=== {name} ===\n{data.decode(encoding)}")
+                    break
+                except UnicodeDecodeError:
+                    continue
+            else:
+                parts.append(f"=== {name} ===\n[无法解码的二进制附件，请多模态模型直接读取]")
+            continue
+        parts.append(f"=== {name} ===\n{str(content)}")
+    return "\n\n".join(parts)
+
+
+# ===========================================================================
+# 纯函数步骤
+# ===========================================================================
+
+
+def extract_jd_text(step_input: StepInput) -> StepOutput:
+    jd_text = _request_field(step_input, "jd_text").strip()
+    return StepOutput(content=jd_text or "（未提供 JD 文本）")
+
+
+def prepare_resume_text(step_input: StepInput) -> StepOutput:
+    """产出简历原文语料——后续所有"引文是否真实存在"的判断都用它。"""
+    resume_text = _request_field(step_input, "resume_text").strip()
+    if resume_text:
+        return StepOutput(content=resume_text)
+    extracted = _extract_file_text(step_input.files).strip()
+    if extracted:
+        return StepOutput(content=extracted)
+    return StepOutput(
+        content=(
+            "未提供简历文本。若本轮运行附带了简历文件，请直接读取附件内容；"
+            "若确实没有简历，请返回空结构并在 summary 中说明缺失。"
+        )
+    )
+
+
+def prepare_match_input(step_input: StepInput) -> StepOutput:
+    prompt = (
+        "请把 JD 要求与简历事实逐条匹配。\n\n"
+        f"<jd_breakdown>\n{_to_json(step_input.get_step_content(STEP_JD))}\n</jd_breakdown>\n\n"
+        f"<resume_data>\n{_to_json(step_input.get_step_content(STEP_RESUME))}\n</resume_data>"
+    )
+    return StepOutput(content=prompt)
+
+
+def prepare_verify_input(step_input: StepInput) -> StepOutput:
+    prompt = (
+        "请对每个 JD 条目逐条核验（没有证据的条目也要给出 missing 卡片），固定模板见输出结构。\n\n"
+        f"<jd_breakdown>\n{_to_json(step_input.get_step_content(STEP_JD))}\n</jd_breakdown>\n\n"
+        f"<matches>\n{_to_json(step_input.get_step_content(STEP_MATCH))}\n</matches>\n\n"
+        f"<resume_text>\n{_to_json(step_input.get_step_content(STEP_RESUME_TEXT))}\n</resume_text>\n\n"
+        f"<resume_data>\n{_to_json(step_input.get_step_content(STEP_RESUME))}\n</resume_data>"
+    )
+    return StepOutput(content=prompt)
+
+
+def audit_evidence(step_input: StepInput) -> StepOutput:
+    """确定性审计：编造引文降级、缺失条目补卡、覆盖率由代码统计。"""
+    requirements = _requirements(_step_dict(step_input, STEP_JD))
+    report = _step_dict(step_input, STEP_VERIFY)
+    corpus = _to_json(step_input.get_step_content(STEP_RESUME_TEXT))
+
+    raw_cards: list[evidence.RawCard] = []
+    for card in report.get("cards") or []:
+        if not isinstance(card, dict) or not card.get("requirement_id"):
+            continue
+        verdict = card.get("verdict")
+        try:
+            confidence = float(card.get("confidence") or 0)
+        except TypeError, ValueError:
+            confidence = 0.0
+        raw_cards.append(
+            evidence.RawCard(
+                requirement_id=str(card["requirement_id"]),
+                fact_id=str(card.get("fact_id") or ""),
+                claim=str(card.get("claim") or ""),
+                evidence=str(card.get("evidence") or ""),
+                verdict=verdict if verdict in _VERDICTS else "uncertain",
+                confidence=max(0.0, min(1.0, confidence)),
+                note=str(card.get("note") or ""),
+            )
+        )
+
+    cards = evidence.audit_cards(raw_cards, requirements, corpus)
+    covered = evidence.coverage(cards, requirements)
+    return StepOutput(
+        content={
+            "requirements": [req.model_dump() for req in requirements],
+            "cards": [card.model_dump() for card in cards],
+            "coverage": covered.model_dump(),
+        }
+    )
+
+
+def prepare_score_input(step_input: StepInput) -> StepOutput:
+    prompt = (
+        "请对每条 JD 要求打分。只依据通过核验的证据；没有证据的条目给 0 分并说明缺失。\n\n"
+        f"<coverage>\n{_to_json(_step_dict(step_input, STEP_AUDIT).get('coverage'))}\n</coverage>\n\n"
+        f"<cards>\n{_to_json(_step_dict(step_input, STEP_AUDIT).get('cards'))}\n</cards>"
+    )
+    return StepOutput(content=prompt)
+
+
+def audit_scoring(step_input: StepInput) -> StepOutput:
+    """综合分由代码按 must_have 双权重复算，模型自报值只作对照。"""
+    audit = _step_dict(step_input, STEP_AUDIT)
+    requirements = [evidence.JdRequirement(**item) for item in audit.get("requirements") or [] if item.get("id")]
+    score = _step_dict(step_input, STEP_SCORE)
+
+    rows: list[tuple[str, int]] = []
+    for row in score.get("rows") or []:
+        if not isinstance(row, dict) or not row.get("requirement_id"):
+            continue
+        try:
+            value = int(row.get("score", 0))
+        except TypeError, ValueError:
+            value = 0
+        rows.append((str(row["requirement_id"]), value))
+
+    llm_overall: int | None = None
+    try:
+        if score.get("overall_score") is not None:
+            llm_overall = int(score["overall_score"])
+    except TypeError, ValueError:
+        llm_overall = None
+
+    result = evidence.audit_score(rows, requirements, llm_overall)
+    corrected = {**score, "overall_score": result.computed_overall, "score_audit": result.model_dump()}
+    return StepOutput(content=corrected)
+
+
+def prepare_draft_input(step_input: StepInput) -> StepOutput:
+    audit = _step_dict(step_input, STEP_AUDIT)
+    verified = [card for card in audit.get("cards") or [] if card.get("verdict") == "verified"]
+    target_role = _request_field(step_input, "target_role")
+    prompt = (
+        "请只用【已核验通过】的事实生成结构化简历草稿；不得新增任何数字、公司、时间或技能。\n\n"
+        f"<target_role>{target_role or '从 JD 推断'}</target_role>\n\n"
+        f"<verified_facts>\n{_to_json(verified)}\n</verified_facts>\n\n"
+        f"<coverage>\n{_to_json(audit.get('coverage'))}\n</coverage>\n\n"
+        f"<scores>\n{_to_json(step_input.get_step_content(STEP_SCORE_AUDIT))}\n</scores>"
+    )
+    return StepOutput(content=prompt)
+
+
+def render_and_check(step_input: StepInput) -> StepOutput:
+    """渲染 PDF、回读做布局检查，并把代码级审计结论汇总成最终答复。"""
+    audit = _step_dict(step_input, STEP_AUDIT)
+    cards = _cards_from(audit)
+    requirements = [evidence.JdRequirement(**item) for item in audit.get("requirements") or [] if item.get("id")]
+    corpus = _to_json(step_input.get_step_content(STEP_RESUME_TEXT))
+    draft = step_input.get_step_content(STEP_DRAFT)
+
+    warnings = evidence.draft_warnings(draft, cards, requirements, corpus)
+    text = pdf.draft_to_text(draft)
+    title = _request_field(step_input, "target_role") or "简历"
+
+    try:
+        data = pdf.render_resume_pdf(text, title)
+    except Exception as exc:  # noqa: BLE001 - 渲染失败要如实暴露
+        return StepOutput(content=f"PDF 渲染失败：{exc}", success=False, error=str(exc))
+
+    layout = pdf.check_layout(data, text)
+    covered = evidence.Coverage(**(audit.get("coverage") or {}))
+    score_audit = evidence.ScoreAudit(**_step_dict(step_input, STEP_SCORE_AUDIT).get("score_audit", {}) or {})
+
+    lines = ["## 简历生成结果", ""]
+    lines.append(f"- {covered.summary()}")
+    if covered.unmatched_ids:
+        lines.append(f"- 无证据支撑的 JD 条目：{', '.join(covered.unmatched_ids)}")
+    lines.append(f"- {score_audit.summary()}")
+    lines.append(f"- {layout.summary()}")
+    if warnings:
+        lines.append("- 草稿告警：")
+        lines.extend(f"  - {warning}" for warning in warnings)
+    else:
+        lines.append("- 草稿告警：无（引用的条目均已核验，数字均可追溯）")
+    if layout.notes:
+        lines.extend(f"- 布局备注：{note}" for note in layout.notes)
+
+    artifact = File(
+        id=str(uuid4()),
+        content=data,
+        mime_type="application/pdf",
+        file_type="pdf",
+        filename="resume.pdf",
+        name="resume.pdf",
+        size=len(data),
+    )
+    return StepOutput(content="\n".join(lines), files=[artifact])
+
+
+# ===========================================================================
+# Workflow 定义
+# ===========================================================================
+
+resume_workflow = Workflow(
+    id="resume-builder",
+    name="Resume Builder",
+    description=(
+        "Turn a job description and a resume (text or uploaded PDF/image) into an audited Chinese "
+        "resume: JD breakdown, resume parsing, evidence matching, per-item fact verification with "
+        "verbatim-evidence checks, weighted scoring, a structured draft and a layout-checked PDF. "
+        "Paste the JD as the message and attach the resume, or send "
+        "{jd_text, resume_text, target_role} as JSON."
+    ),
+    db=get_postgres_db(),
+    store_events=True,
+    steps=[
+        Step(name=STEP_JD_TEXT, executor=extract_jd_text),
+        Step(name=STEP_JD, agent=jd_agent),
+        Step(name=STEP_RESUME_TEXT, executor=prepare_resume_text),
+        Step(name=STEP_RESUME, agent=resume_parse_agent),
+        Step(name=STEP_MATCH_PREP, executor=prepare_match_input),
+        Step(name=STEP_MATCH, agent=match_agent),
+        Step(name=STEP_VERIFY_PREP, executor=prepare_verify_input),
+        Step(name=STEP_VERIFY, agent=verify_agent),
+        Step(name=STEP_AUDIT, executor=audit_evidence),
+        Step(name=STEP_SCORE_PREP, executor=prepare_score_input),
+        Step(name=STEP_SCORE, agent=score_agent),
+        Step(name=STEP_SCORE_AUDIT, executor=audit_scoring),
+        Step(name=STEP_DRAFT_PREP, executor=prepare_draft_input),
+        Step(name=STEP_DRAFT, agent=draft_agent),
+        Step(name=STEP_RENDER, executor=render_and_check),
+    ],
+)
