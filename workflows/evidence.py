@@ -105,6 +105,11 @@ class Coverage(BaseModel):
     contradicted: int = 0
     missing: int = 0
     downgraded: int = 0
+    verified_ids: list[str] = Field(default_factory=list)
+    uncertain_ids: list[str] = Field(default_factory=list)
+    contradicted_ids: list[str] = Field(default_factory=list)
+    missing_ids: list[str] = Field(default_factory=list)
+    # uncertain + missing：需要用户补强的条目。两者含义不同，输出时必须分开说。
     unmatched_ids: list[str] = Field(default_factory=list)
 
     @property
@@ -193,8 +198,10 @@ def coverage(cards: Sequence[AuditedCard], requirements: Sequence[JdRequirement]
     result = Coverage(total=len(requirements))
     for req in requirements:
         verdict = best.get(req.id, "missing")
-        if verdict in ("verified", "uncertain", "contradicted", "missing"):
-            setattr(result, verdict, getattr(result, verdict) + 1)
+        if verdict not in _VERDICT_RANK:
+            verdict = "missing"
+        setattr(result, verdict, getattr(result, verdict) + 1)
+        getattr(result, f"{verdict}_ids").append(req.id)
         if verdict in ("missing", "uncertain"):
             result.unmatched_ids.append(req.id)
     result.downgraded = sum(1 for card in cards if card.downgraded)

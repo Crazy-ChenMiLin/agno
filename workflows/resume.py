@@ -306,9 +306,18 @@ def audit_scoring(step_input: StepInput) -> StepOutput:
 def prepare_draft_input(step_input: StepInput) -> StepOutput:
     audit = _step_dict(step_input, STEP_AUDIT)
     verified = [card for card in audit.get("cards") or [] if card.get("verdict") == "verified"]
-    target_role = _request_field(step_input, "target_role")
+    resume = _step_dict(step_input, STEP_RESUME)
+    basics = {
+        "name": resume.get("name") or "",
+        "current_role": resume.get("current_role") or "",
+        "years_of_experience": resume.get("years_of_experience") or "",
+    }
+    target_role = _request_field(step_input, "target_role") or basics["current_role"]
     prompt = (
-        "请只用【已核验通过】的事实生成结构化简历草稿；不得新增任何数字、公司、时间或技能。\n\n"
+        "请只用【已核验通过】的事实生成结构化简历草稿；不得新增任何数字、公司、时间或技能。\n"
+        "name 必须填写候选人真实姓名（见 <resume_basics>），留空会导致成品没有姓名。\n"
+        "工作经历与项目经历要按简历原板块归类，不要把工作经历写进 projects。\n\n"
+        f"<resume_basics>{_to_json(basics)}</resume_basics>\n\n"
         f"<target_role>{target_role or '从 JD 推断'}</target_role>\n\n"
         f"<verified_facts>\n{_to_json(verified)}\n</verified_facts>\n\n"
         f"<coverage>\n{_to_json(audit.get('coverage'))}\n</coverage>\n\n"
@@ -327,7 +336,16 @@ def render_and_check(step_input: StepInput) -> StepOutput:
 
     warnings = evidence.draft_warnings(draft, cards, requirements, corpus)
     text = pdf.draft_to_text(draft)
-    title = _request_field(step_input, "target_role") or "简历"
+
+    resume = _step_dict(step_input, STEP_RESUME)
+    draft_dict = _as_dict(draft)
+    name = str(draft_dict.get("name") or resume.get("name") or "").strip()
+    role = (
+        _request_field(step_input, "target_role")
+        or str(draft_dict.get("target_role") or "").strip()
+        or str(resume.get("current_role") or "").strip()
+    )
+    title = " · ".join(part for part in (name, role) if part) or "简历"
 
     try:
         data = pdf.render_resume_pdf(text, title)
@@ -340,8 +358,12 @@ def render_and_check(step_input: StepInput) -> StepOutput:
 
     lines = ["## 简历生成结果", ""]
     lines.append(f"- {covered.summary()}")
-    if covered.unmatched_ids:
-        lines.append(f"- 无证据支撑的 JD 条目：{', '.join(covered.unmatched_ids)}")
+    if covered.missing_ids:
+        lines.append(f"- 简历完全没有相关事实（missing）：{', '.join(covered.missing_ids)}")
+    if covered.uncertain_ids:
+        lines.append(f"- 有相关事实但证据不足，建议补强（uncertain）：{', '.join(covered.uncertain_ids)}")
+    if covered.contradicted_ids:
+        lines.append(f"- 与简历事实矛盾（contradicted）：{', '.join(covered.contradicted_ids)}")
     lines.append(f"- {score_audit.summary()}")
     lines.append(f"- {layout.summary()}")
     if warnings:

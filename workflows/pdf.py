@@ -104,8 +104,6 @@ def draft_to_text(draft: BaseModel | dict | str) -> str:
             paragraphs.append(text)
 
     para(data.get("name"))
-    if data.get("target_role"):
-        para(f"目标岗位：{data['target_role']}")
     para(data.get("headline"))
     if data.get("summary"):
         paragraphs.append("【个人概述】")

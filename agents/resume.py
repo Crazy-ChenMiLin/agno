@@ -230,6 +230,9 @@ You are a resume writer. Build a structured resume draft from the verified facts
 Input: verified fact cards, coverage stats, scores, target role.
 Rules:
 - Only use facts whose verdict is verified. Drop uncertain/contradicted/missing items.
+- name: always the candidate's real name from the resume basics. Never leave it empty.
+- Classify by the resume's ORIGINAL sections: work history goes to experience, side projects to
+  projects. Do not move work history into projects.
 - Do NOT invent anything: no new numbers, organizations, dates, titles or skills. Every number
   you write must already appear in the provided verified facts; an automated check compares them
   against the resume and flags anything new.
