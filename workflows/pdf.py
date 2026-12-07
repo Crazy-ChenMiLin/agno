@@ -103,15 +103,17 @@ def draft_to_text(draft: BaseModel | dict | str) -> str:
         if text:
             paragraphs.append(text)
 
-    para(data.get("name"))
+    # 姓名由 PDF 标题承载（title = "姓名 · 岗位"），正文不再重复
     para(data.get("headline"))
     if data.get("summary"):
         paragraphs.append("【个人概述】")
         para(data["summary"])
-    if data.get("skills"):
-        paragraphs.append("【技能】")
-        para("、".join(str(skill) for skill in data["skills"]))
-    for key, section_title in (("experience", "【工作经历】"), ("projects", "【项目经历】")):
+    sections = (
+        ("experience", "【工作经历】"),
+        ("projects", "【项目经历】"),
+        ("education", "【教育背景】"),
+    )
+    for key, section_title in sections:
         items = data.get(key) or []
         if not items:
             continue
@@ -123,6 +125,9 @@ def draft_to_text(draft: BaseModel | dict | str) -> str:
             para(" · ".join(str(part) for part in parts if part))
             for point in item.get("points") or []:
                 para(f"- {point}")
+    if data.get("skills"):
+        paragraphs.append("【技能】")
+        para("、".join(str(skill) for skill in data["skills"]))
     return "\n\n".join(paragraphs)
 
 

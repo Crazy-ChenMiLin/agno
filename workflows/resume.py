@@ -304,8 +304,15 @@ def audit_scoring(step_input: StepInput) -> StepOutput:
 
 
 def prepare_draft_input(step_input: StepInput) -> StepOutput:
+    """草稿的事实来源是**整份简历事实**，而不是只有 JD 相关的核验卡。
+
+    简历事实都来自原文，写进简历不算编造；需要受限制的只是"这条内容支撑哪条 JD
+    要求"——matched_requirements 只能引用通过核验的条目。
+    """
     audit = _step_dict(step_input, STEP_AUDIT)
-    verified = [card for card in audit.get("cards") or [] if card.get("verdict") == "verified"]
+    cards = audit.get("cards") or []
+    verified_cards = [card for card in cards if card.get("verdict") == "verified"]
+    verified_ids = [str(card.get("requirement_id")) for card in verified_cards if card.get("requirement_id")]
     resume = _step_dict(step_input, STEP_RESUME)
     basics = {
         "name": resume.get("name") or "",
@@ -314,12 +321,17 @@ def prepare_draft_input(step_input: StepInput) -> StepOutput:
     }
     target_role = _request_field(step_input, "target_role") or basics["current_role"]
     prompt = (
-        "请只用【已核验通过】的事实生成结构化简历草稿；不得新增任何数字、公司、时间或技能。\n"
+        "请生成结构化简历草稿。\n"
+        "事实来源：<resume_facts> 里的全部简历事实（它们都来自简历原文，可以直接使用）。\n"
+        "限制：matched_requirements 只能引用 <verified_requirement_ids> 里的条目，其他条目一律不要写。\n"
         "name 必须填写候选人真实姓名（见 <resume_basics>），留空会导致成品没有姓名。\n"
-        "工作经历与项目经历要按简历原板块归类，不要把工作经历写进 projects。\n\n"
+        "工作经历与项目经历按简历原板块归类，不要把工作经历写进 projects。\n"
+        "教育背景与技能等事实请根据 <resume_facts> 补全，不要留空。\n\n"
         f"<resume_basics>{_to_json(basics)}</resume_basics>\n\n"
         f"<target_role>{target_role or '从 JD 推断'}</target_role>\n\n"
-        f"<verified_facts>\n{_to_json(verified)}\n</verified_facts>\n\n"
+        f"<verified_requirement_ids>{_to_json(verified_ids)}</verified_requirement_ids>\n\n"
+        f"<resume_facts>\n{_to_json(resume.get('facts'))}\n</resume_facts>\n\n"
+        f"<verified_cards>\n{_to_json(verified_cards)}\n</verified_cards>\n\n"
         f"<coverage>\n{_to_json(audit.get('coverage'))}\n</coverage>\n\n"
         f"<scores>\n{_to_json(step_input.get_step_content(STEP_SCORE_AUDIT))}\n</scores>"
     )

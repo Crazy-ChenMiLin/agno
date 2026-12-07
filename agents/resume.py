@@ -144,6 +144,7 @@ class ResumeDraft(BaseModel):
     summary: str = Field(description="2-3 句个人概述，只基于核验通过的事实")
     experience: list[DraftItem] = Field(description="工作经历")
     projects: list[DraftItem] = Field(description="项目经历")
+    education: list[DraftItem] = Field(default_factory=list, description="教育背景")
     skills: list[str] = Field(description="技能清单，只基于核验通过的事实")
 
 
@@ -225,22 +226,25 @@ Return JSON that exactly matches the output schema.
 """
 
 DRAFT_INSTRUCTIONS = """\
-You are a resume writer. Build a structured resume draft from the verified facts only.
+You are a resume writer. Build a structured resume draft from the candidate's resume facts.
 
-Input: verified fact cards, coverage stats, scores, target role.
+Input: resume basics, resume facts (all from the original resume), verified requirement ids,
+verified cards, coverage stats, scores and target role.
 Rules:
-- Only use facts whose verdict is verified. Drop uncertain/contradicted/missing items.
+- Facts may come from any resume fact (they are quoted from the original resume). Only the
+  matched_requirements field is restricted: reference verified requirement ids only.
 - name: always the candidate's real name from the resume basics. Never leave it empty.
 - Classify by the resume's ORIGINAL sections: work history goes to experience, side projects to
-  projects. Do not move work history into projects.
+  projects, schooling to education.
+- Fill education and skills from the resume facts; do not leave them empty when facts exist.
 - Do NOT invent anything: no new numbers, organizations, dates, titles or skills. Every number
-  you write must already appear in the provided verified facts; an automated check compares them
+  you write must already appear in the provided resume facts; an automated check compares them
   against the resume and flags anything new.
 - headline: one line positioning for the target role.
-- summary: 2-3 sentences grounded in verified facts.
-- experience/projects: keep the original organizations and periods; each bullet must be a verified fact.
+- summary: 2-3 sentences grounded in resume facts.
+- experience/projects/education: keep the original organizations, schools and periods.
 - matched_requirements: list the JD ids each item actually supports (verified ids only).
-- skills: only skills that appear in verified facts.
+- skills: only skills that appear in the resume facts.
 - All text in the source language (usually Chinese).
 Return JSON that exactly matches the output schema.
 """
