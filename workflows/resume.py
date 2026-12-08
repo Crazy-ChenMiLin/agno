@@ -43,6 +43,7 @@ from workflows import evidence, pdf
 # 步骤名：函数步骤靠名字取上游结构化输出
 STEP_JD_TEXT = "提取JD文本"
 STEP_JD = "JD拆解"
+STEP_JD_NORM = "规整JD条目"
 STEP_RESUME_TEXT = "准备简历文本"
 STEP_RESUME = "简历解析"
 STEP_MATCH_PREP = "准备匹配输入"
@@ -192,6 +193,17 @@ def extract_jd_text(step_input: StepInput) -> StepOutput:
     return StepOutput(content=jd_text or "（未提供 JD 文本）")
 
 
+def normalize_jd(step_input: StepInput) -> StepOutput:
+    """确定性规整：id 重编为 JD-01..JD-N，归一化去重。
+
+    模型每次拆解的条目数/id 会漂移；顺序与 id 由代码固定后，下游引用和跨 run
+    对比才有稳定锚点。条目内容本身不做语义合并——那需要另一个模型判断。
+    """
+    jd = _step_dict(step_input, STEP_JD)
+    items, dropped = evidence.normalize_requirements(jd.get("items") or [])
+    return StepOutput(content={**jd, "items": items, "normalized": True, "dropped_duplicates": dropped})
+
+
 def prepare_resume_text(step_input: StepInput) -> StepOutput:
     """产出简历原文语料——后续所有"引文是否真实存在"的判断都用它。"""
     resume_text = _request_field(step_input, "resume_text").strip()
@@ -211,7 +223,7 @@ def prepare_resume_text(step_input: StepInput) -> StepOutput:
 def prepare_match_input(step_input: StepInput) -> StepOutput:
     prompt = (
         "请把 JD 要求与简历事实逐条匹配。\n\n"
-        f"<jd_breakdown>\n{_to_json(step_input.get_step_content(STEP_JD))}\n</jd_breakdown>\n\n"
+        f"<jd_breakdown>\n{_to_json(step_input.get_step_content(STEP_JD_NORM))}\n</jd_breakdown>\n\n"
         f"<resume_data>\n{_to_json(step_input.get_step_content(STEP_RESUME))}\n</resume_data>"
     )
     return StepOutput(content=prompt)
@@ -220,7 +232,7 @@ def prepare_match_input(step_input: StepInput) -> StepOutput:
 def prepare_verify_input(step_input: StepInput) -> StepOutput:
     prompt = (
         "请对每个 JD 条目逐条核验（没有证据的条目也要给出 missing 卡片），固定模板见输出结构。\n\n"
-        f"<jd_breakdown>\n{_to_json(step_input.get_step_content(STEP_JD))}\n</jd_breakdown>\n\n"
+        f"<jd_breakdown>\n{_to_json(step_input.get_step_content(STEP_JD_NORM))}\n</jd_breakdown>\n\n"
         f"<matches>\n{_to_json(step_input.get_step_content(STEP_MATCH))}\n</matches>\n\n"
         f"<resume_text>\n{_to_json(step_input.get_step_content(STEP_RESUME_TEXT))}\n</resume_text>\n\n"
         f"<resume_data>\n{_to_json(step_input.get_step_content(STEP_RESUME))}\n</resume_data>"
@@ -230,7 +242,7 @@ def prepare_verify_input(step_input: StepInput) -> StepOutput:
 
 def audit_evidence(step_input: StepInput) -> StepOutput:
     """确定性审计：编造引文降级、缺失条目补卡、覆盖率由代码统计。"""
-    requirements = _requirements(_step_dict(step_input, STEP_JD))
+    requirements = _requirements(_step_dict(step_input, STEP_JD_NORM))
     report = _step_dict(step_input, STEP_VERIFY)
     corpus = _to_json(step_input.get_step_content(STEP_RESUME_TEXT))
 
@@ -417,6 +429,7 @@ resume_workflow = Workflow(
     steps=[
         Step(name=STEP_JD_TEXT, executor=extract_jd_text),
         Step(name=STEP_JD, agent=jd_agent),
+        Step(name=STEP_JD_NORM, executor=normalize_jd),
         Step(name=STEP_RESUME_TEXT, executor=prepare_resume_text),
         Step(name=STEP_RESUME, agent=resume_parse_agent),
         Step(name=STEP_MATCH_PREP, executor=prepare_match_input),

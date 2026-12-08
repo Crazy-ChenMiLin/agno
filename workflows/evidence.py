@@ -230,6 +230,41 @@ def compute_overall(
     return 0 if total_weight == 0 else round(weighted_sum / total_weight)
 
 
+def normalize_requirements(items: Sequence[dict]) -> tuple[list[dict], list[str]]:
+    """规整 JD 条目：按顺序重编号 + 确定性去重。
+
+    模型每次拆解的条目数和 id 都可能漂移（同一份 JD 三次跑出 10/12/12 条）。
+    这里把能由代码决定的部分固定下来：
+
+    - id 一律重编为 JD-01..JD-N（跟随输入顺序），下游引用不再依赖模型起名；
+    - 归一化文本相同（或互为包含）的条目只保留第一条，重复项记录原因。
+
+    返回 (规整后的条目列表, 被去掉的重复条目描述列表)。
+    """
+    normalized: list[dict] = []
+    dropped: list[str] = []
+    seen: list[str] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        requirement = str(item.get("requirement") or "").strip()
+        if not requirement:
+            dropped.append(f"空 requirement（原 {item.get('id')}）")
+            continue
+        key = squash(requirement)
+        # 只丢弃被已保留条目包含（或等值）的新条目：更具体的条目在前者之后出现时保留。
+        duplicate_of = next((index for index, prior in enumerate(seen) if key and (key == prior or key in prior)), None)
+        if duplicate_of is not None:
+            dropped.append(f"{requirement}（与「{normalized[duplicate_of]['requirement']}」重复）")
+            continue
+        seen.append(key)
+        cleaned = dict(item)
+        cleaned["id"] = f"JD-{len(normalized) + 1:02d}"
+        cleaned["requirement"] = requirement
+        normalized.append(cleaned)
+    return normalized, dropped
+
+
 class ScoreAudit(BaseModel):
     """评分审计：综合分由代码复算，并与模型自报值对比。"""
 
