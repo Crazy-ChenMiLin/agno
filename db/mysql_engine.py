@@ -32,10 +32,15 @@ def build_business_db_url() -> str:
     password = getenv("BUSINESS_MYSQL_PASSWORD", "")
     port = getenv("BUSINESS_MYSQL_PORT", "3306")  # port/password have generic defaults
 
-    missing = [name for name, v in
-               (("BUSINESS_MYSQL_HOST", host),
-                ("BUSINESS_MYSQL_USER", user),
-                ("BUSINESS_MYSQL_DATABASE", database)) if not v]
+    missing = [
+        name
+        for name, v in (
+            ("BUSINESS_MYSQL_HOST", host),
+            ("BUSINESS_MYSQL_USER", user),
+            ("BUSINESS_MYSQL_DATABASE", database),
+        )
+        if not v
+    ]
     if missing:
         raise RuntimeError(
             f"Missing required env var(s) for business DB: {', '.join(missing)}. "
