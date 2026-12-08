@@ -29,16 +29,9 @@ from agno.workflow.types import StepInput, StepOutput
 from agno.workflow.workflow import Workflow
 from pydantic import BaseModel
 
-from agents.resume import (
-    draft_agent,
-    jd_agent,
-    match_agent,
-    resume_parse_agent,
-    score_agent,
-    verify_agent,
-)
 from db import get_postgres_db
 from workflows import evidence, pdf
+from workflows.react import react_resume_executor
 
 # 步骤名：函数步骤靠名字取上游结构化输出
 STEP_JD_TEXT = "提取JD文本"
@@ -81,7 +74,7 @@ def _request_field(step_input: StepInput, field: str, default: str = "") -> str:
         text = raw.strip()
         try:
             parsed = json.loads(text)
-        except ValueError, TypeError:
+        except (ValueError, TypeError):
             parsed = None
         if isinstance(parsed, dict):
             value = parsed.get(field)
@@ -253,7 +246,7 @@ def audit_evidence(step_input: StepInput) -> StepOutput:
         verdict = card.get("verdict")
         try:
             confidence = float(card.get("confidence") or 0)
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             confidence = 0.0
         raw_cards.append(
             evidence.RawCard(
@@ -299,7 +292,7 @@ def audit_scoring(step_input: StepInput) -> StepOutput:
             continue
         try:
             value = int(row.get("score", 0))
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             value = 0
         rows.append((str(row["requirement_id"]), value))
 
@@ -307,7 +300,7 @@ def audit_scoring(step_input: StepInput) -> StepOutput:
     try:
         if score.get("overall_score") is not None:
             llm_overall = int(score["overall_score"])
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         llm_overall = None
 
     result = evidence.audit_score(rows, requirements, llm_overall)
@@ -414,34 +407,25 @@ def render_and_check(step_input: StepInput) -> StepOutput:
 # Workflow 定义
 # ===========================================================================
 
+# The 15 deterministic steps above are kept intact as reusable building blocks.
+# The workflow is now driven by a ReAct loop (workflows/react.py) that selects one
+# tool per turn from this same toolkit; every tool still delegates to the partner
+# agents (jd_agent, resume_parse_agent, ... ) and the deterministic evidence/pdf
+# functions. Six audit artifacts + trace.jsonl are written to output/<run_id>/.
 resume_workflow = Workflow(
     id="resume-builder",
     name="Resume Builder",
     description=(
-        "Turn a job description and a resume (text or uploaded PDF/image) into an audited Chinese "
-        "resume: JD breakdown, resume parsing, evidence matching, per-item fact verification with "
-        "verbatim-evidence checks, weighted scoring, a structured draft and a layout-checked PDF. "
-        "Paste the JD as the message and attach the resume, or send "
-        "{jd_text, resume_text, target_role} as JSON."
+        "ReAct-driven resume builder. Give a job description plus a fact-card profile "
+        "({jd_text, profile_path, template_id} as JSON, or paste the JD as the message). "
+        "The reasoning model picks one tool each turn; the program validates the whitelist "
+        "and arguments, runs the partner's agents and deterministic evidence/PDF functions, "
+        "and writes fit_report.json/md, resume_draft.json, claim_checks.json, a fixed-style "
+        "PDF and trace.jsonl to output/<run_id>/."
     ),
     db=get_postgres_db(),
     store_events=True,
     steps=[
-        Step(name=STEP_JD_TEXT, executor=extract_jd_text),
-        Step(name=STEP_JD, agent=jd_agent),
-        Step(name=STEP_JD_NORM, executor=normalize_jd),
-        Step(name=STEP_RESUME_TEXT, executor=prepare_resume_text),
-        Step(name=STEP_RESUME, agent=resume_parse_agent),
-        Step(name=STEP_MATCH_PREP, executor=prepare_match_input),
-        Step(name=STEP_MATCH, agent=match_agent),
-        Step(name=STEP_VERIFY_PREP, executor=prepare_verify_input),
-        Step(name=STEP_VERIFY, agent=verify_agent),
-        Step(name=STEP_AUDIT, executor=audit_evidence),
-        Step(name=STEP_SCORE_PREP, executor=prepare_score_input),
-        Step(name=STEP_SCORE, agent=score_agent),
-        Step(name=STEP_SCORE_AUDIT, executor=audit_scoring),
-        Step(name=STEP_DRAFT_PREP, executor=prepare_draft_input),
-        Step(name=STEP_DRAFT, agent=draft_agent),
-        Step(name=STEP_RENDER, executor=render_and_check),
+        Step(name="ReAct 简历生成", executor=react_resume_executor),
     ],
 )

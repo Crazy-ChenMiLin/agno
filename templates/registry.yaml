@@ -1,0 +1,39 @@
+templates:
+  - template_id: clean_a4
+    version: "1.0"
+    description: 简洁单页风格，适合数据分析与产品岗位
+    page_size: A4
+    margin_cm: 2.0
+    font_name: STSong-Light
+    font_size: 10
+    max_pages: 1
+    section_order:
+      - 基本信息
+      - 教育背景
+      - 工作与项目经历
+      - 技能
+    item_style:
+      title_bold: true
+      bullet: "-"
+      date_right_align: true
+
+  - template_id: detailed_two_page
+    version: "1.0"
+    description: 双页详细风格，适合研究型与算法岗位
+    page_size: A4
+    margin_cm: 1.8
+    font_name: STSong-Light
+    font_size: 9
+    max_pages: 2
+    section_order:
+      - 基本信息
+      - 教育背景
+      - 实习经历
+      - 项目经历
+      - 技能与证书
+    item_style:
+      title_bold: true
+      bullet: "•"
+      date_right_align: true
+
+default_template_id: clean_a4
