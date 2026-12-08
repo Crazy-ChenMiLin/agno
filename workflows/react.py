@@ -226,10 +226,13 @@ def _corpus(session: RunSession) -> str:
 
 
 def tool_load_profile(session: RunSession, params: dict[str, Any]) -> str:
-    path = Path(params.get("profile_path") or session.profile_path)
-    if not path.is_absolute():
-        path = ROOT / str(path)
-    if not path.exists():
+    raw_path = str(params.get("profile_path") or session.profile_path or "").strip()
+    path = Path(raw_path) if raw_path else Path()
+    if raw_path and not path.is_absolute():
+        path = ROOT / raw_path
+    # Fall back to the bundled fact library when no path was supplied, the path
+    # does not exist, or it points at a directory (e.g. ROOT when path is empty).
+    if not raw_path or not path.is_file():
         candidates = sorted((DATA_DIR / "facts").glob("*.json"))
         if not candidates:
             return "错误：未找到事实库文件，且 data/facts 下无可用事实卡片。"
@@ -317,7 +320,9 @@ def tool_verify(session: RunSession, params: dict[str, Any]) -> str:
             continue
         try:
             confidence = float(card.get("confidence") or 0)
-        except (TypeError, ValueError):
+        except ValueError:
+            confidence = 0.0
+        except TypeError:
             confidence = 0.0
         raw_cards.append(
             evidence.RawCard(
@@ -363,13 +368,17 @@ def tool_calculate_fit(session: RunSession, params: dict[str, Any]) -> str:
             continue
         try:
             value = int(row.get("score", 0))
-        except (TypeError, ValueError):
+        except ValueError:
+            value = 0
+        except TypeError:
             value = 0
         rows.append((str(row["requirement_id"]), value))
     llm_overall: int | None = None
     try:
         llm_overall = int(score["overall_score"]) if score.get("overall_score") is not None else None
-    except (TypeError, ValueError):
+    except ValueError:
+        llm_overall = None
+    except TypeError:
         llm_overall = None
     audit = evidence.audit_score(rows, requirements, llm_overall)
     session.score = {
@@ -776,7 +785,9 @@ def react_resume_executor(step_input: StepInput) -> StepOutput:
     elif isinstance(raw, str):
         try:
             parsed = json.loads(raw)
-        except (ValueError, TypeError):
+        except ValueError:
+            parsed = None
+        except TypeError:
             parsed = None
         if isinstance(parsed, dict):
             jd_text = str(parsed.get("jd_text") or "")

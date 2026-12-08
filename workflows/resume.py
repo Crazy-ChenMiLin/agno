@@ -74,7 +74,9 @@ def _request_field(step_input: StepInput, field: str, default: str = "") -> str:
         text = raw.strip()
         try:
             parsed = json.loads(text)
-        except (ValueError, TypeError):
+        except ValueError:
+            parsed = None
+        except TypeError:
             parsed = None
         if isinstance(parsed, dict):
             value = parsed.get(field)
@@ -246,7 +248,9 @@ def audit_evidence(step_input: StepInput) -> StepOutput:
         verdict = card.get("verdict")
         try:
             confidence = float(card.get("confidence") or 0)
-        except (TypeError, ValueError):
+        except ValueError:
+            confidence = 0.0
+        except TypeError:
             confidence = 0.0
         raw_cards.append(
             evidence.RawCard(
@@ -292,7 +296,9 @@ def audit_scoring(step_input: StepInput) -> StepOutput:
             continue
         try:
             value = int(row.get("score", 0))
-        except (TypeError, ValueError):
+        except ValueError:
+            value = 0
+        except TypeError:
             value = 0
         rows.append((str(row["requirement_id"]), value))
 
@@ -300,7 +306,9 @@ def audit_scoring(step_input: StepInput) -> StepOutput:
     try:
         if score.get("overall_score") is not None:
             llm_overall = int(score["overall_score"])
-    except (TypeError, ValueError):
+    except ValueError:
+        llm_overall = None
+    except TypeError:
         llm_overall = None
 
     result = evidence.audit_score(rows, requirements, llm_overall)
