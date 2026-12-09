@@ -24,6 +24,7 @@ from typing import Any
 from uuid import uuid4
 
 from agno.media import File
+from agno.workflow.router import Router
 from agno.workflow.step import Step
 from agno.workflow.types import StepInput, StepOutput
 from agno.workflow.workflow import Workflow
@@ -31,6 +32,7 @@ from pydantic import BaseModel
 
 from db import get_postgres_db
 from workflows import evidence, pdf
+from workflows.intake import collect_facts, preflight_interview
 from workflows.react import react_resume_executor
 
 # 步骤名：函数步骤靠名字取上游结构化输出
@@ -415,6 +417,24 @@ def render_and_check(step_input: StepInput) -> StepOutput:
 # Workflow 定义
 # ===========================================================================
 
+
+def _missing_facts_router(step_input: StepInput) -> list[Step]:
+    """预检有缺失才走提问分支（§8.5 先问后写）。"""
+    content = step_input.previous_step_content
+    data = content if isinstance(content, dict) else {}
+    if data.get("_preflight_questions"):
+        return [ask_missing_facts_step]
+    return [skip_missing_facts_step]
+
+
+def _skip_missing_facts(step_input: StepInput) -> StepOutput:
+    """无缺失：把预检结果原样透传给 ReAct。"""
+    return StepOutput(content=step_input.previous_step_content)
+
+
+ask_missing_facts_step = Step(name="补充关键事实", executor=collect_facts)
+skip_missing_facts_step = Step(name="无缺失跳过提问", executor=_skip_missing_facts)
+
 # The 15 deterministic steps above are kept intact as reusable building blocks.
 # The workflow is now driven by a ReAct loop (workflows/react.py) that selects one
 # tool per turn from this same toolkit; every tool still delegates to the partner
@@ -434,6 +454,13 @@ resume_workflow = Workflow(
     db=get_postgres_db(),
     store_events=True,
     steps=[
+        Step(name="事实预检", executor=preflight_interview),
+        Router(
+            name="缺失事实问答",
+            selector=_missing_facts_router,
+            choices=[ask_missing_facts_step, skip_missing_facts_step],
+            description="关键事实缺失时先暂停提问，用户补充后才继续生成",
+        ),
         Step(name="ReAct 简历生成", executor=react_resume_executor),
     ],
 )
