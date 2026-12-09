@@ -837,19 +837,27 @@ def react_resume_executor(step_input: StepInput) -> StepOutput:
         f"- 结束原因：{session.done_reason}",
         f"- ReAct 轮数：{len(session.steps)}",
         "",
-        "## 可下载产物（点开即下载）",
-        f"- 全部文件列表：https://agent.chenmilin.xyz/files/{session.run_id}",
+        "## 可下载产物",
     ]
-    # 把产物逐个列成可点击链接（走 AgentOS 既有 Cloudflare Tunnel，无需额外配置）
+    # 优先用 Cloudflare R2 公开链接（真正可点可下载）；未配置 R2 时回退到
+    # 原有的 /files 路径，不破坏合作者已有的输出格式。
     run_dir = Path("/app/output") / session.run_id
     if not run_dir.is_dir():
         run_dir = Path(__file__).resolve().parents[1] / "output" / session.run_id
-    if run_dir.is_dir():
-        for artifact_path in sorted(run_dir.iterdir()):
-            if artifact_path.is_file():
-                lines.append(
-                    f"- [{artifact_path.name}](https://agent.chenmilin.xyz/files/{session.run_id}/{artifact_path.name})"
-                )
+    from workflows import r2_store
+
+    public_urls = r2_store.upload_run(run_dir, session.run_id) if run_dir.is_dir() else {}
+    if public_urls:
+        for name, url in public_urls.items():
+            lines.append(f"- [{name}]({url})")
+    else:
+        lines.append(f"- 全部文件列表：https://agent.chenmilin.xyz/files/{session.run_id}")
+        if run_dir.is_dir():
+            for artifact_path in sorted(run_dir.iterdir()):
+                if artifact_path.is_file():
+                    lines.append(
+                        f"- [{artifact_path.name}](https://agent.chenmilin.xyz/files/{session.run_id}/{artifact_path.name})"
+                    )
     if session.score:
         lines.append(f"- 综合匹配分（代码复算）：{session.score.get('overall_score')}")
     if session.audit.get("coverage"):
