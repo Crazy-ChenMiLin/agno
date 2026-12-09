@@ -8,6 +8,8 @@ from pathlib import Path
 
 from agno.job_queue import QueueConfig
 from agno.os import AgentOS, CompanyConfig, OSManager
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from agents.analytics import post_analytics
 
@@ -56,6 +58,31 @@ agent_os = AgentOS(
 )
 attach_interfaces(agent_os)
 app = agent_os.get_app()
+
+# 生成产物（fit_report / resume PDF / trace）通过现有 Cloudflare Tunnel 暴露，
+# 让聊天里返回的链接可直接点开下载。路径限定在 output/<run_id>/ 内。
+OUTPUT_DIR = agentos_root / "output"
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+
+@app.get("/files/{run_id}")
+def list_run_files(run_id: str) -> JSONResponse:
+    run_dir = (OUTPUT_DIR / run_id).resolve()
+    if not str(run_dir).startswith(str(OUTPUT_DIR.resolve())) or not run_dir.is_dir():
+        return JSONResponse(status_code=404, content={"error": "run not found"})
+    files = [
+        {
+            "name": path.name,
+            "size": path.stat().st_size,
+            "url": f"/files/{run_id}/{path.name}",
+        }
+        for path in sorted(run_dir.iterdir())
+        if path.is_file()
+    ]
+    return JSONResponse(content={"run_id": run_id, "files": files})
+
+
+app.mount("/files", StaticFiles(directory=str(OUTPUT_DIR)), name="generated-files")
 
 if __name__ == "__main__":
     agent_os.serve(app="app.main:app", host="127.0.0.1", port=8000, reload=False)
