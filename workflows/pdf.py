@@ -235,7 +235,7 @@ def draft_to_text(
     """把结构化草稿转成 PDF 段落文本（空行分隔）。
 
     节顺序与项目符号来自模板配置；模板未列出的内容仍会追加到末尾，避免静默
-    丢失事实。同一 section 的内容只渲染一次（clean_a4 的工作与项目经历是
+    丢失事实。同一 section 的内容只渲染一次（cn-minimal 的工作与项目经历是
     experience + projects 的合并节）。
     """
     if isinstance(draft, BaseModel):
