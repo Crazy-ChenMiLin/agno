@@ -892,6 +892,6 @@ def react_resume_executor(step_input: StepInput) -> StepOutput:
         lines.append(f"- PDF 布局：{'通过' if session.layout.get('ok') else '未通过'}")
     if session.questions:
         lines.append(f"- 需用户补充的事实：{len(session.questions)} 条（不自动补全）")
-        lines.extend(f"  - {q}" for q in session.questions[:8])
+        lines.extend(f"  - {q}" for q in session.questions)
     lines.append("- 工具调用顺序：" + " → ".join(session.completed_tools))
     return StepOutput(content="\n".join(lines), files=artifacts)

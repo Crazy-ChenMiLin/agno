@@ -24,7 +24,7 @@ from agno.workflow.types import StepInput, StepOutput, UserInputField
 from agents.resume import jd_agent
 from workflows import evidence as ev
 
-_MAX_QUESTIONS = 6
+_MAX_QUESTIONS = 12
 
 
 def _as_dict(content: Any) -> dict[str, Any]:
@@ -137,42 +137,19 @@ def breakdown_jd(jd_text: str) -> dict[str, Any]:
     }
 
 
-def _terms(text: str) -> list[str]:
-    """从要求描述里取有区分度的检索词。
+def _missing_requirements(jd: dict[str, Any], facts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """判断哪些要求在事实库里缺少可核验的证据（方案 A：统一预检口径）。
 
-    中文连续书写没有空格，整句当词会漏掉"本科及以上" vs "本科毕业"这种情况；
-    所以对中文词做 2-4 字滑窗，英文/数字保持整词。
-    """
-    import re
-
-    tokens = re.findall(r"[\u4e00-\u9fff]{2,}|[A-Za-z][A-Za-z0-9.+#-]{2,}|\d+\+?", text or "")
-    terms: list[str] = []
-    for token in tokens:
-        if re.fullmatch(r"[A-Za-z0-9.+#\-]+", token):
-            terms.append(token)
-            continue
-        for width in (4, 3, 2):
-            for index in range(len(token) - width + 1):
-                terms.append(token[index : index + width])
-    return list(dict.fromkeys(terms))
-
-
-def _missing_musts(jd: dict[str, Any], facts: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """在共享的拆解结果上判断哪些"必须项"在事实库里没有线索。
-
-    jd 由 breakdown_jd() 产出（已确定性重编号 JD-01..N），因此这里给出的
-    编号与 ReAct 核验、报告里的编号完全一致。
+    不再只看 must_have、也不再用宽松关键词跳过，而是对 breakdown_jd() 拆出的
+    全部条目做严格证据判断：requirement 整句（去空白/去标点后）必须出现在
+    事实库 claim 里才算"有证据"，否则列为待补。判定口径与核验阶段同源，
+    编号沿用共享拆解的确定性 JD-01..N，与核验卡、报告完全同一套。
     """
     corpus = "\n".join(str(f.get("claim") or f.get("raw_text") or "") for f in facts)
-    squashed = ev.squash(corpus)
-    requirements = [item for item in (jd.get("items") or []) if item.get("must_have")]
     missing = []
-    for req in requirements:
+    for req in jd.get("items") or []:
         desc = str(req.get("requirement") or "")
-        # 保守判断：要求里任一关键词在事实库出现，就认为有相关线索，不问。
-        terms = _terms(desc)
-        hit = ev.quote_found(desc, corpus) or any(ev.squash(term) in squashed for term in terms)
-        if hit:
+        if ev.quote_found(desc, corpus):
             continue
         missing.append(req)
     return missing[:_MAX_QUESTIONS]
@@ -230,7 +207,7 @@ def preflight_interview(step_input: StepInput) -> StepOutput:
     # 全流水线唯一一次 JD 拆解：结果既供本步判定缺失，也供 ReAct 直接复用。
     jd = breakdown_jd(jd_text)
     facts = _load_facts(profile_path, step_input)
-    missing = _missing_musts(jd, facts)
+    missing = _missing_requirements(jd, facts)
 
     questions = [
         f"【{item.get('id', '?')}】{item.get('requirement', '')}：请在事实库中补一条真实经历/证据；确实没有请回复“无”。"
