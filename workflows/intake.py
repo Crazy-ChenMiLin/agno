@@ -14,7 +14,6 @@ Preflight fact interview (spec §8.5)
 import hashlib
 import json
 import tempfile
-import types
 from pathlib import Path
 from typing import Any
 
@@ -149,37 +148,77 @@ def _missing_musts(jd_text: str, facts: list[dict[str, Any]]) -> list[dict[str, 
     return missing[:_MAX_QUESTIONS]
 
 
+_BASE_USER_INPUT_MESSAGE = (
+    "关键事实缺失，请先补充真实事实（不会自动补全，也不会先写简历）。可逐条写“JD-XX: 事实描述”，没有就写“无”。"
+)
+_BASE_FIELD_DESCRIPTION = "补充的事实；每行形如 JD-03: 2022.7-2023.9 主导 Python 服务重构，P99 从 900ms 降到 120ms"
+
+# Agno 的 AgentOS HTTP 路径每次请求都会 workflow.deep_copy()，它用 Step(**kwargs)
+# 重建 Step，只保留白名单属性（human_review 在其中，且是按引用共享的）。因此把
+# 「补充关键事实」Step 的 human_review 注册到这里，预检时原地更新它的提示文本，
+# 既能被 deep_copy 后的副本读到，也不依赖会被 deep_copy 丢弃的实例方法覆盖。
+_fact_step_human_review: Any = None
+
+
+def register_fact_step(step: Step) -> None:
+    """注册「补充关键事实」Step，供预检时把缺失事实写进暂停提示。"""
+    global _fact_step_human_review
+    _fact_step_human_review = step.human_review
+
+
+def _refresh_pause_prompt(questions: list[str]) -> None:
+    """把本次预检发现的缺失事实写进共享的 human_review，供暂停表单显示。"""
+    hr = _fact_step_human_review
+    if hr is None:
+        return
+    if questions:
+        listed = "\n".join(f"- {q}" for q in questions)
+        hr.user_input_message = (
+            "以下关键事实在事实库中缺失，请逐条补充真实经历/证据（不会自动补全，也不会先写简历）。"
+            "确实没有的请回复“无”：\n" + listed
+        )
+        for field in hr.user_input_schema or []:
+            field.description = (
+                "对照上面列出的缺失事实补充；每行形如 JD-03: 2022.7-2023.9 主导 Python 服务重构，"
+                "P99 从 900ms 降到 120ms。没有就写“无”。"
+            )
+    else:
+        hr.user_input_message = _BASE_USER_INPUT_MESSAGE
+        for field in hr.user_input_schema or []:
+            field.description = _BASE_FIELD_DESCRIPTION
+
+
 def preflight_interview(step_input: StepInput) -> StepOutput:
     """预检：无缺失则透传输入；有缺失则把问题写进输出，交由下一步 HITL 暂停。"""
     req = _request(step_input)
     jd_text = str(req.get("jd_text") or "").strip()
     profile_path = str(req.get("profile_path") or "")
     if not jd_text:
+        _refresh_pause_prompt([])
         return StepOutput(content=req if req else step_input.input)
 
     facts = _load_facts(profile_path, step_input)
     missing = _missing_musts(jd_text, facts)
-    if not missing:
-        return StepOutput(content=req if req else step_input.input)
 
     questions = [
         f"【{item.get('id', '?')}】{item.get('requirement', '')}：请在事实库中补一条真实经历/证据；确实没有请回复“无”。"
         for item in missing
     ]
+    _refresh_pause_prompt(questions)
+    if not missing:
+        return StepOutput(content=req if req else step_input.input)
     return StepOutput(content={**req, "_preflight_questions": questions})
 
 
 @pause(
     name="补充关键事实",
     requires_user_input=True,
-    user_input_message=(
-        "关键事实缺失，请先补充真实事实（不会自动补全，也不会先写简历）。可逐条写“JD-XX: 事实描述”，没有就写“无”。"
-    ),
+    user_input_message=_BASE_USER_INPUT_MESSAGE,
     user_input_schema=[
         UserInputField(
             name="supplement",
             field_type="str",
-            description="补充的事实；每行形如 JD-03: 2022.7-2023.9 主导 Python 服务重构，P99 从 900ms 降到 120ms",
+            description=_BASE_FIELD_DESCRIPTION,
             required=True,
         )
     ],
@@ -233,34 +272,7 @@ def collect_facts(step_input: StepInput) -> StepOutput:
 
 
 def build_collect_facts_step() -> Step:
-    """构造「补充关键事实」Step，让暂停提示动态列出预检发现的缺失事实。
-
-    Agno 3.1.12 的 @pause(user_input_message=...) 是静态字符串，无法读取本次
-    运行的上一步输出。这里对 Step 实例覆盖 create_step_requirement：暂停表单
-    生成时从上一步（事实预检）的 content 里读 _preflight_questions，把每条缺失
-    事实拼进 user_input_message 与输入框 description。用实例级覆盖而非子类，
-    是因为 Agno 用 STEP_TYPE_MAPPING[type(step)] 精确匹配 Step 类型。
-    """
+    """构造「补充关键事实」Step，并注册其 human_review 供预检时动态更新提示。"""
     step = Step(name="补充关键事实", executor=collect_facts)
-    base_create = step.create_step_requirement
-
-    def _create_with_questions(self, step_index, step_input):
-        requirement = base_create(step_index, step_input)
-        previous = step_input.previous_step_content
-        questions = previous.get("_preflight_questions") if isinstance(previous, dict) else None
-        if not questions:
-            return requirement
-        listed = "\n".join(f"- {q}" for q in questions)
-        requirement.user_input_message = (
-            "以下关键事实在事实库中缺失，请逐条补充真实经历/证据（不会自动补全，也不会先写简历）。"
-            "确实没有的请回复“无”：\n" + listed
-        )
-        for field in requirement.user_input_schema or []:
-            field.description = (
-                "对照上面列出的缺失事实补充；每行形如 JD-03: 2022.7-2023.9 主导 Python 服务重构，"
-                "P99 从 900ms 降到 120ms。没有就写“无”。"
-            )
-        return requirement
-
-    step.create_step_requirement = types.MethodType(_create_with_questions, step)  # type: ignore[method-assign]
+    register_fact_step(step)
     return step
