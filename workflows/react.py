@@ -136,7 +136,7 @@ class RunSession:
         )
         self.observations.append(observation[:400])
         blocked = observation.startswith(("错误：", "前置条件未满足：", "工具执行失败："))
-        if action in TOOL_NAMES and not error and not blocked:
+        if action in TOOL_NAMES and not error and not blocked and action not in self.completed_tools:
             self.completed_tools.append(action)
         self.write_trace()
 
@@ -734,6 +734,12 @@ def run_react(
             decision = _decide(session) if use_model else None
             if decision is None:
                 decision = _fallback(session)
+
+        # A tool that already succeeded never needs re-running. If the model
+        # picks one again, swap in the deterministic next unfinished step so we
+        # do not waste an expensive agent call (e.g. regenerating the draft 6x).
+        if decision.action in session.completed_tools:
+            decision = _fallback(session)
 
         started = datetime.now(UTC)
         observation = _execute(session, decision)

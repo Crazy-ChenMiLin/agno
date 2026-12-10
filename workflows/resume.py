@@ -24,7 +24,6 @@ from typing import Any
 from uuid import uuid4
 
 from agno.media import File
-from agno.workflow.router import Router
 from agno.workflow.step import Step
 from agno.workflow.types import StepInput, StepOutput
 from agno.workflow.workflow import Workflow
@@ -418,22 +417,19 @@ def render_and_check(step_input: StepInput) -> StepOutput:
 # ===========================================================================
 
 
-def _missing_facts_router(step_input: StepInput) -> list[Step]:
-    """预检有缺失才走提问分支（§8.5 先问后写）。"""
-    content = step_input.previous_step_content
-    data = content if isinstance(content, dict) else {}
-    if data.get("_preflight_questions"):
-        return [ask_missing_facts_step]
-    return [skip_missing_facts_step]
-
-
-def _skip_missing_facts(step_input: StepInput) -> StepOutput:
-    """无缺失：把预检结果原样透传给 ReAct。"""
-    return StepOutput(content=step_input.previous_step_content)
-
-
-ask_missing_facts_step = Step(name="补充关键事实", executor=collect_facts)
-skip_missing_facts_step = Step(name="无缺失跳过提问", executor=_skip_missing_facts)
+# NOTE: the fact-confirmation step must be a TOP-LEVEL workflow step.
+# Agno 3.1.12 only calls step_pause_status() for the workflow's top-level steps;
+# a Step nested inside a Router's choices is executed directly by the Router and
+# never checked for HITL requirements. That made the old Router-based branch
+# render the input form in the UI but leave the run in "running" state, so ReAct
+# kept generating before the user could answer. Keeping collect_facts at the top
+# level lets @pause(requires_user_input=True) genuinely pause the run and resume
+# it with the user's supplement injected into step_input.additional_data.
+#
+# Trade-off: requires_user_input is a static flag, so confirmation happens every
+# run. When facts are complete the user simply answers "无" and the run continues.
+# The deterministic preflight questions are still passed through in the content,
+# so the UI can show exactly which facts are missing.
 
 # The 15 deterministic steps above are kept intact as reusable building blocks.
 # The workflow is now driven by a ReAct loop (workflows/react.py) that selects one
@@ -442,7 +438,7 @@ skip_missing_facts_step = Step(name="无缺失跳过提问", executor=_skip_miss
 # functions. Six audit artifacts + trace.jsonl are written to output/<run_id>/.
 resume_workflow = Workflow(
     id="resume-builder",
-    name="Resume Builder",
+    name="JobFit",
     description=(
         "ReAct-driven resume builder. Give a job description plus a fact-card profile "
         "({jd_text, profile_path, template_id} as JSON, or paste the JD as the message). "
@@ -455,12 +451,7 @@ resume_workflow = Workflow(
     store_events=True,
     steps=[
         Step(name="事实预检", executor=preflight_interview),
-        Router(
-            name="缺失事实问答",
-            selector=_missing_facts_router,
-            choices=[ask_missing_facts_step, skip_missing_facts_step],
-            description="关键事实缺失时先暂停提问，用户补充后才继续生成",
-        ),
+        Step(name="补充关键事实", executor=collect_facts),
         Step(name="ReAct 简历生成", executor=react_resume_executor),
     ],
 )
