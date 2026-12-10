@@ -91,25 +91,50 @@ def _load_facts(profile_path: str, step_input: StepInput) -> list[dict[str, Any]
     return facts
 
 
-def _must_requirement_ids(jd_text: str) -> list[dict[str, Any]]:
-    """用 JD 拆解 Agent 找必须项；失败时退回文本关键词判定。"""
-    try:
-        result = jd_agent.run(f"拆解以下 JD，列出必须满足的要求（must_have=true）：\n\n{jd_text}")
-        data = _as_dict(result.content)
-        items = [item for item in (data.get("items") or []) if isinstance(item, dict) and item.get("must_have")]
-        if items:
-            return items
-    except Exception:  # noqa: BLE001
-        pass
-    # 兜底：文本里含"必须/年以上/精通/强制"的短句
-    fallback = []
+def _fallback_items(jd_text: str) -> list[dict[str, Any]]:
+    """拆解 Agent 不可用时的文本兜底：含必须/年限/精通等词的短句当作硬性要求。"""
+    items: list[dict[str, Any]] = []
     for line in (jd_text or "").splitlines():
         text = line.strip(" -•\t")
         if not text:
             continue
-        if any(word in text for word in ("必须", "至少", "年以上", "精通", "必备", "需有")):
-            fallback.append({"id": f"JD-{len(fallback) + 1:02d}", "requirement": text, "must_have": True})
-    return fallback
+        must_have = any(word in text for word in ("必须", "至少", "年以上", "精通", "必备", "需有"))
+        items.append(
+            {
+                "requirement": text,
+                "category": "其他",
+                "must_have": must_have,
+                "keywords": [],
+                "evidence_hint": "",
+            }
+        )
+    return items
+
+
+def breakdown_jd(jd_text: str) -> dict[str, Any]:
+    """全流水线唯一的 JD 拆解入口：拆解 + 确定性规整编号。
+
+    预检与 ReAct 共用这一次结果，弹窗里的 JD-0X 与核验/报告里的 JD-0X
+    才会指向同一条要求。拆解失败时退回文本关键词条目，同样经过规整编号。
+    """
+    prompt = f"请把下面的岗位描述拆解为结构化要求，每条要求必须可验证。\n\n<jd>\n{jd_text}\n</jd>"
+    try:
+        result = jd_agent.run(prompt)
+        data = _as_dict(result.content)
+        raw_items = data.get("items") or []
+    except Exception:  # noqa: BLE001
+        data = {}
+        raw_items = []
+    if not raw_items:
+        raw_items = _fallback_items(jd_text)
+    items, dropped = ev.normalize_requirements(raw_items)
+    return {
+        **data,
+        "role_title": str(data.get("role_title") or ""),
+        "items": items,
+        "normalized": True,
+        "dropped_duplicates": dropped,
+    }
 
 
 def _terms(text: str) -> list[str]:
@@ -132,10 +157,15 @@ def _terms(text: str) -> list[str]:
     return list(dict.fromkeys(terms))
 
 
-def _missing_musts(jd_text: str, facts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _missing_musts(jd: dict[str, Any], facts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """在共享的拆解结果上判断哪些"必须项"在事实库里没有线索。
+
+    jd 由 breakdown_jd() 产出（已确定性重编号 JD-01..N），因此这里给出的
+    编号与 ReAct 核验、报告里的编号完全一致。
+    """
     corpus = "\n".join(str(f.get("claim") or f.get("raw_text") or "") for f in facts)
     squashed = ev.squash(corpus)
-    requirements = _must_requirement_ids(jd_text)
+    requirements = [item for item in (jd.get("items") or []) if item.get("must_have")]
     missing = []
     for req in requirements:
         desc = str(req.get("requirement") or "")
@@ -189,7 +219,7 @@ def _refresh_pause_prompt(questions: list[str]) -> None:
 
 
 def preflight_interview(step_input: StepInput) -> StepOutput:
-    """预检：无缺失则透传输入；有缺失则把问题写进输出，交由下一步 HITL 暂停。"""
+    """预检：拆解 JD 一次，判定必须项缺失，并把拆解结果随输入传给 ReAct 复用。"""
     req = _request(step_input)
     jd_text = str(req.get("jd_text") or "").strip()
     profile_path = str(req.get("profile_path") or "")
@@ -197,17 +227,20 @@ def preflight_interview(step_input: StepInput) -> StepOutput:
         _refresh_pause_prompt([])
         return StepOutput(content=req if req else step_input.input)
 
+    # 全流水线唯一一次 JD 拆解：结果既供本步判定缺失，也供 ReAct 直接复用。
+    jd = breakdown_jd(jd_text)
     facts = _load_facts(profile_path, step_input)
-    missing = _missing_musts(jd_text, facts)
+    missing = _missing_musts(jd, facts)
 
     questions = [
         f"【{item.get('id', '?')}】{item.get('requirement', '')}：请在事实库中补一条真实经历/证据；确实没有请回复“无”。"
         for item in missing
     ]
     _refresh_pause_prompt(questions)
-    if not missing:
-        return StepOutput(content=req if req else step_input.input)
-    return StepOutput(content={**req, "_preflight_questions": questions})
+    out = {**req, "_jd_breakdown": jd}
+    if missing:
+        out["_preflight_questions"] = questions
+    return StepOutput(content=out)
 
 
 @pause(

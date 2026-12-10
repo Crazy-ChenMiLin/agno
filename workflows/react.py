@@ -99,6 +99,9 @@ class RunSession:
         self.resume_text = ""
         self.profile_path = ""
         self.template_id = ""
+        # 预检阶段已完成的 JD 拆解结果（确定性编号 JD-01..N）。若提供，
+        # tool_parse_jd 直接复用，避免二次拆解造成编号与弹窗/报告不一致。
+        self.jd_breakdown: dict[str, Any] | None = None
         self.jd: dict[str, Any] = {}
         self.profile: dict[str, Any] = {}
         self.resume: dict[str, Any] = {}
@@ -253,6 +256,15 @@ def tool_parse_jd(session: RunSession, params: dict[str, Any]) -> str:
         demo = DATA_DIR / "jd" / "demo_jd.txt"
         jd_text = demo.read_text(encoding="utf-8") if demo.exists() else ""
     session.jd_text = jd_text
+    # 复用预检阶段那一次拆解（已确定性编号），避免二次拆解导致编号漂移。
+    # 直接调用 run_react（无预检）时没有 breakdown，才走原来的拆解路径。
+    if session.jd_breakdown:
+        session.jd = session.jd_breakdown
+        items = session.jd.get("items") or []
+        dropped = session.jd.get("dropped_duplicates") or []
+        session.save_json("job_requirements.json", session.jd)
+        note = f"，去重 {len(dropped)} 条" if dropped else ""
+        return f"JD 拆解复用预检结果：{session.jd.get('role_title', '')}，共 {len(items)} 条要求{note}。"
     prompt = f"请把下面的岗位描述拆解为结构化要求，每条要求必须可验证。\n\n<jd>\n{jd_text}\n</jd>"
     session.jd = _run_agent(jd_agent, prompt)
     # Deterministic normalization (partner's e4fb790): re-id JD-01..N and drop
@@ -703,12 +715,14 @@ def run_react(
     template_id: str = "",
     run_id: str = "",
     use_model: bool = True,
+    jd_breakdown: dict[str, Any] | None = None,
 ) -> RunSession:
     session = RunSession(run_id or f"run-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}-{uuid4().hex[:6]}")
     session.jd_text = jd_text
     session.profile_path = profile_path
     session.resume_text = resume_text
     session.template_id = template_id
+    session.jd_breakdown = jd_breakdown
     session.goal = "生成事实可追溯、版式固定的简历与 6 类审计产物"
 
     no_progress = 0
@@ -778,32 +792,36 @@ def run_react(
 # ---------------------------------------------------------------------------
 
 
+def _executor_payload(content: Any) -> dict[str, Any]:
+    """把 step 输入 / 上一步输出规范成 dict。"""
+    if isinstance(content, BaseModel):
+        return content.model_dump(exclude_none=True)
+    if isinstance(content, dict):
+        return content
+    if isinstance(content, str):
+        try:
+            parsed = json.loads(content)
+        except ValueError:
+            return {"jd_text": content}
+        except TypeError:
+            return {"jd_text": content}
+        return parsed if isinstance(parsed, dict) else {"jd_text": content}
+    return {}
+
+
 def react_resume_executor(step_input: StepInput) -> StepOutput:
     """Single workflow step that drives the whole ReAct loop."""
-    raw = step_input.input
-    if isinstance(raw, BaseModel):
-        raw = raw.model_dump(exclude_none=True)
-    if isinstance(raw, dict):
-        jd_text = str(raw.get("jd_text") or "")
-        profile_path = str(raw.get("profile_path") or "")
-        resume_text = str(raw.get("resume_text") or "")
-        template_id = str(raw.get("template_id") or "")
-    elif isinstance(raw, str):
-        try:
-            parsed = json.loads(raw)
-        except ValueError:
-            parsed = None
-        except TypeError:
-            parsed = None
-        if isinstance(parsed, dict):
-            jd_text = str(parsed.get("jd_text") or "")
-            profile_path = str(parsed.get("profile_path") or "")
-            resume_text = str(parsed.get("resume_text") or "")
-            template_id = str(parsed.get("template_id") or "")
-        else:
-            jd_text, profile_path, resume_text, template_id = raw, "", "", ""
-    else:
-        jd_text, profile_path, resume_text, template_id = "", "", "", ""
+    # step_input.input 始终是 workflow 的原始输入；预检拆解结果与 HITL 补充后的
+    # 事实库路径都在 previous_step_content（上一步 collect_facts 的输出）里。
+    # 合并时以上一步输出为准，这样 ReAct 用到的是共享拆解 + 用户补齐的事实库。
+    req = {**_executor_payload(step_input.input), **_executor_payload(step_input.previous_step_content)}
+    jd_text = str(req.get("jd_text") or "")
+    profile_path = str(req.get("profile_path") or "")
+    resume_text = str(req.get("resume_text") or "")
+    template_id = str(req.get("template_id") or "")
+    jd_breakdown = req.get("_jd_breakdown")
+    if not isinstance(jd_breakdown, dict):
+        jd_breakdown = None
 
     extracted = ""
     for file in step_input.files or []:
@@ -821,6 +839,7 @@ def react_resume_executor(step_input: StepInput) -> StepOutput:
         profile_path=profile_path,
         resume_text=resume_text or extracted.strip(),
         template_id=template_id,
+        jd_breakdown=jd_breakdown,
     )
 
     artifacts: list[File] = []
