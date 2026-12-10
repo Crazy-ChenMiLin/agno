@@ -14,10 +14,12 @@ Preflight fact interview (spec §8.5)
 import hashlib
 import json
 import tempfile
+import types
 from pathlib import Path
 from typing import Any
 
 from agno.workflow.decorators import pause
+from agno.workflow.step import Step
 from agno.workflow.types import StepInput, StepOutput, UserInputField
 
 from agents.resume import jd_agent
@@ -228,3 +230,37 @@ def collect_facts(step_input: StepInput) -> StepOutput:
     req["_hitl_questions"] = questions
     req["_hitl_supplement_count"] = len(added)
     return StepOutput(content=req)
+
+
+def build_collect_facts_step() -> Step:
+    """构造「补充关键事实」Step，让暂停提示动态列出预检发现的缺失事实。
+
+    Agno 3.1.12 的 @pause(user_input_message=...) 是静态字符串，无法读取本次
+    运行的上一步输出。这里对 Step 实例覆盖 create_step_requirement：暂停表单
+    生成时从上一步（事实预检）的 content 里读 _preflight_questions，把每条缺失
+    事实拼进 user_input_message 与输入框 description。用实例级覆盖而非子类，
+    是因为 Agno 用 STEP_TYPE_MAPPING[type(step)] 精确匹配 Step 类型。
+    """
+    step = Step(name="补充关键事实", executor=collect_facts)
+    base_create = step.create_step_requirement
+
+    def _create_with_questions(self, step_index, step_input):
+        requirement = base_create(step_index, step_input)
+        previous = step_input.previous_step_content
+        questions = previous.get("_preflight_questions") if isinstance(previous, dict) else None
+        if not questions:
+            return requirement
+        listed = "\n".join(f"- {q}" for q in questions)
+        requirement.user_input_message = (
+            "以下关键事实在事实库中缺失，请逐条补充真实经历/证据（不会自动补全，也不会先写简历）。"
+            "确实没有的请回复“无”：\n" + listed
+        )
+        for field in requirement.user_input_schema or []:
+            field.description = (
+                "对照上面列出的缺失事实补充；每行形如 JD-03: 2022.7-2023.9 主导 Python 服务重构，"
+                "P99 从 900ms 降到 120ms。没有就写“无”。"
+            )
+        return requirement
+
+    step.create_step_requirement = types.MethodType(_create_with_questions, step)  # type: ignore[method-assign]
+    return step

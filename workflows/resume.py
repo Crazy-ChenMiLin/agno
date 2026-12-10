@@ -31,7 +31,7 @@ from pydantic import BaseModel
 
 from db import get_postgres_db
 from workflows import evidence, pdf
-from workflows.intake import collect_facts, preflight_interview
+from workflows.intake import build_collect_facts_step, preflight_interview
 from workflows.react import react_resume_executor
 
 # 步骤名：函数步骤靠名字取上游结构化输出
@@ -451,7 +451,7 @@ resume_workflow = Workflow(
     store_events=True,
     steps=[
         Step(name="事实预检", executor=preflight_interview),
-        Step(name="补充关键事实", executor=collect_facts),
+        build_collect_facts_step(),
         Step(name="ReAct 简历生成", executor=react_resume_executor),
     ],
 )
