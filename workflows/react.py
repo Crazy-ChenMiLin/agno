@@ -859,12 +859,10 @@ def react_resume_executor(step_input: StepInput) -> StepOutput:
         )
 
     lines = [
-        "## ReAct 简历生成结果",
+        "## 简历生成完成",
         "",
         f"- 结束原因：{session.done_reason}",
         f"- ReAct 轮数：{len(session.steps)}",
-        "",
-        "## 可下载产物",
     ]
     # 优先用 Cloudflare R2 公开链接（真正可点可下载）；未配置 R2 时回退到
     # 原有的 /files 路径，不破坏合作者已有的输出格式。
@@ -875,15 +873,29 @@ def react_resume_executor(step_input: StepInput) -> StepOutput:
 
     public_urls = r2_store.upload_run(run_dir, session.run_id) if run_dir.is_dir() else {}
     if public_urls:
+        pdf_name = next((n for n in public_urls if n.lower().endswith(".pdf")), None)
+        if pdf_name:
+            lines.extend(
+                [
+                    "",
+                    "### 最终简历 PDF（点下面链接下载）",
+                    f"简历PDF：{public_urls[pdf_name]}",
+                    "",
+                    "### 其余审计产物（作业要求的报告/草稿/核验记录）",
+                ]
+            )
         for name, url in public_urls.items():
-            lines.append(f"- [{name}]({url})")
+            if name == pdf_name:
+                continue
+            # 聊天界面会把 Markdown [文字](url) 显示成域名，所以用"中文标签 + 裸 URL"
+            lines.append(f"- {name}：{url}")
     else:
         lines.append(f"- 全部文件列表：https://agent.chenmilin.xyz/files/{session.run_id}")
         if run_dir.is_dir():
             for artifact_path in sorted(run_dir.iterdir()):
                 if artifact_path.is_file():
                     lines.append(
-                        f"- [{artifact_path.name}](https://agent.chenmilin.xyz/files/{session.run_id}/{artifact_path.name})"
+                        f"- {artifact_path.name}：https://agent.chenmilin.xyz/files/{session.run_id}/{artifact_path.name}"
                     )
     if session.score:
         lines.append(f"- 综合匹配分（代码复算）：{session.score.get('overall_score')}")
