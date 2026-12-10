@@ -14,6 +14,7 @@ Preflight fact interview (spec §8.5)
 import hashlib
 import json
 import tempfile
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -137,19 +138,50 @@ def breakdown_jd(jd_text: str) -> dict[str, Any]:
     }
 
 
-def _missing_requirements(jd: dict[str, Any], facts: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """判断哪些要求在事实库里缺少可核验的证据（方案 A：统一预检口径）。
+def _hard_anchors(text: str) -> list[str]:
+    """提取要求里的硬锚点：年限数字、英文技术名、学历层次。
 
-    不再只看 must_have、也不再用宽松关键词跳过，而是对 breakdown_jd() 拆出的
-    全部条目做严格证据判断：requirement 整句（去空白/去标点后）必须出现在
-    事实库 claim 里才算"有证据"，否则列为待补。判定口径与核验阶段同源，
-    编号沿用共享拆解的确定性 JD-01..N，与核验卡、报告完全同一套。
+    这些词是"硬性门槛"，必须在事实库里出现才算有证据。相比整句逐字匹配，
+    它能避免"本科及以上学历"与事实"计算机科学与技术本科"这种同义表述被
+    误判为缺失；相比任意关键词，它不会让"5 年经验"被"做过后端"糊弄过去。
+    """
+    import re
+
+    raw = re.findall(
+        r"\d+\s*年(?:以上)?|\d+\+|[A-Za-z][A-Za-z0-9.+#-]{1,}|本科|硕士|博士|大专|研究生",
+        text or "",
+    )
+    # "5 年以上"/"5年+" 归一为 "5年"，这样事实里的"5年3个月"也能命中。
+    normalized = [re.sub(r"\s*(?:以上|\+)$", "", anchor).replace(" ", "") for anchor in raw]
+    return list(dict.fromkeys(normalized))
+
+
+def _has_evidence(desc: str, corpus: str, squashed: str) -> bool:
+    """判断一条要求是否已有证据：整句命中，或全部硬锚点命中。"""
+    if ev.quote_found(desc, corpus):
+        return True
+    anchors = _hard_anchors(desc)
+    if not anchors:
+        return False
+    return all(ev.squash(anchor) in squashed for anchor in anchors)
+
+
+def _missing_requirements(jd: dict[str, Any], facts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """判断哪些要求在事实库里缺少可核验的证据（统一预检口径）。
+
+    判定分两层，避免严格整句匹配导致的过度提问，又不放松到任意关键词：
+    1. requirement 整句（去空白/标点）出现在事实库 → 有证据；
+    2. 否则提取硬锚点（年限数字、英文技术名、学历层次），全部在事实库出现 → 有证据；
+    3. 没有硬锚点的纯中文软要求 → 保持严格整句，宁可多问一句，也不误判为有证据。
+
+    判定口径与核验阶段同源，编号沿用共享拆解的确定性 JD-01..N。
     """
     corpus = "\n".join(str(f.get("claim") or f.get("raw_text") or "") for f in facts)
+    squashed = ev.squash(corpus)
     missing = []
     for req in jd.get("items") or []:
         desc = str(req.get("requirement") or "")
-        if ev.quote_found(desc, corpus):
+        if _has_evidence(desc, corpus, squashed):
             continue
         missing.append(req)
     return missing[:_MAX_QUESTIONS]
@@ -164,18 +196,18 @@ _BASE_FIELD_DESCRIPTION = "补充的事实；每行形如 JD-03: 2022.7-2023.9 �
 # 重建 Step，只保留白名单属性（human_review 在其中，且是按引用共享的）。因此把
 # 「补充关键事实」Step 的 human_review 注册到这里，预检时原地更新它的提示文本，
 # 既能被 deep_copy 后的副本读到，也不依赖会被 deep_copy 丢弃的实例方法覆盖。
-_fact_step_human_review: Any = None
+# 每个 run 在独立的 context 中执行；ContextVar 让并发 run 的暂停提示互不串扰。
+_fact_step_human_review: ContextVar[Any] = ContextVar("jobfit_fact_step_human_review", default=None)
 
 
 def register_fact_step(step: Step) -> None:
     """注册「补充关键事实」Step，供预检时把缺失事实写进暂停提示。"""
-    global _fact_step_human_review
-    _fact_step_human_review = step.human_review
+    _fact_step_human_review.set(step.human_review)
 
 
 def _refresh_pause_prompt(questions: list[str]) -> None:
-    """把本次预检发现的缺失事实写进共享的 human_review，供暂停表单显示。"""
-    hr = _fact_step_human_review
+    """把本次预检发现的缺失事实写进当前 run 的 human_review，供暂停表单显示。"""
+    hr = _fact_step_human_review.get()
     if hr is None:
         return
     if questions:
