@@ -112,6 +112,7 @@ class RunSession:
         self.template: dict[str, Any] | None = None
         self.draft: dict[str, Any] | None = None
         self.pdf_bytes: bytes = b""
+        self.render_meta: dict[str, Any] = {}
         self.layout: dict[str, Any] | None = None
         self.questions: list[str] = []
         self.done_reason = ""
@@ -485,7 +486,7 @@ def tool_render_pdf(session: RunSession, params: dict[str, Any]) -> str:
     if not session.draft:
         return "错误：请先调用 save_resume_draft。"
     draft = ResumeDraft.model_validate(session.draft)
-    text = pdf.draft_to_text(draft)
+    text = pdf.draft_to_text(draft, session.template)
     title = (
         " · ".join(
             part for part in (str(session.draft.get("name") or ""), str(session.jd.get("role_title") or "")) if part
@@ -493,7 +494,8 @@ def tool_render_pdf(session: RunSession, params: dict[str, Any]) -> str:
         or "简历"
     )
     try:
-        session.pdf_bytes = pdf.render_resume_pdf(text, title)
+        session.render_meta = {}
+        session.pdf_bytes = pdf.render_resume_pdf(text, title, session.template, meta=session.render_meta)
     except Exception as exc:  # noqa: BLE001 - 渲染失败如实暴露给 ReAct 观察
         return f"PDF 渲染失败：{exc}"
     name = f"resume_{session.template_id}.pdf"
@@ -505,8 +507,8 @@ def tool_inspect_pdf(session: RunSession, params: dict[str, Any]) -> str:
     if not session.pdf_bytes:
         return "错误：请先调用 render_resume_pdf，PDF 不存在。"
     draft = ResumeDraft.model_validate(session.draft or {})
-    text = pdf.draft_to_text(draft)
-    report = pdf.check_layout(session.pdf_bytes, text)
+    text = pdf.draft_to_text(draft, session.template)
+    report = pdf.check_layout(session.pdf_bytes, text, session.template, render_meta=session.render_meta)
     session.layout = report.model_dump()
     session.save_json("pdf_check.json", session.layout)
     return f"PDF 布局检查：{'通过' if report.ok else '未通过'}。{report.summary()}"
