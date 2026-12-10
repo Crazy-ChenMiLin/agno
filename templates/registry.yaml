@@ -1,7 +1,7 @@
 templates:
-  - template_id: cn-minimal
+  - template_id: engineer-01
     version: "1.0"
-    description: 中文简洁单页风格，适合软件/数据/产品岗位
+    description: 工程师简洁单页风格，适合软件/数据/产品岗位
     page_size: A4
     margin_cm: 2.0
     font_name: STSong-Light
@@ -17,9 +17,9 @@ templates:
       bullet: "-"
       date_right_align: true
 
-  - template_id: cn-detailed
+  - template_id: research-02
     version: "1.0"
-    description: 中文双页详细风格，适合研究型与算法岗位
+    description: 研究型双页详细风格，适合算法与研究岗位
     page_size: A4
     margin_cm: 1.8
     font_name: STSong-Light
@@ -36,4 +36,4 @@ templates:
       bullet: "•"
       date_right_align: true
 
-default_template_id: cn-minimal
+default_template_id: engineer-01
