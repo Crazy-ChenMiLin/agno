@@ -21,7 +21,6 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-import yaml  # type: ignore[import-untyped]
 from agno.agent import Agent
 from agno.media import File
 from agno.workflow.types import StepInput, StepOutput
@@ -38,11 +37,11 @@ from agents.resume import (
 )
 from app.settings import default_model
 from workflows import evidence, pdf
+from workflows import templates as tpl
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT_DIR = ROOT / "output"
 DATA_DIR = ROOT / "data"
-TEMPLATES_DIR = ROOT / "templates"
 
 MAX_STEPS = 25
 NO_PROGRESS_LIMIT = 4
@@ -110,6 +109,7 @@ class RunSession:
         self.audit: dict[str, Any] = {}
         self.score: dict[str, Any] = {}
         self.template: dict[str, Any] | None = None
+        self.template_choice: dict[str, Any] = {}
         self.draft: dict[str, Any] | None = None
         self.pdf_bytes: bytes = b""
         self.render_meta: dict[str, Any] = {}
@@ -187,14 +187,6 @@ def _dump(content: Any) -> str:
 def _run_agent(agent: Agent, prompt: str) -> dict[str, Any]:
     response = agent.run(prompt)
     return _as_dict(response.content)
-
-
-def _load_templates() -> dict[str, Any]:
-    path = TEMPLATES_DIR / "registry.yaml"
-    if not path.exists():
-        return {"templates": [], "default_template_id": ""}
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    return data if isinstance(data, dict) else {}
 
 
 def _requirements(jd: dict[str, Any]) -> list[evidence.JdRequirement]:
@@ -399,12 +391,21 @@ def tool_calculate_fit(session: RunSession, params: dict[str, Any]) -> str:
         "overall_score": audit.computed_overall,
         "score_audit": audit.model_dump(),
     }
+    choice = dict(session.template_choice or {})
+    if not choice:
+        choice = {
+            "selected": session.template_id or tpl.default_template_id(),
+            "source": "request" if session.template_id else "default",
+            "offered": tpl.offered(),
+            "note": "未经 HITL 表单，按请求指定或默认模板生成。",
+        }
     session.save_json(
         "fit_report.json",
         {
             "jd": session.jd,
             "coverage": session.audit.get("coverage"),
             "score": session.score,
+            "template_selection": choice,
             "generated_at": _now(),
         },
     )
@@ -413,6 +414,8 @@ def tool_calculate_fit(session: RunSession, params: dict[str, Any]) -> str:
         "# 岗位适配报告",
         "",
         f"- 目标岗位：{session.jd.get('role_title', '未识别')}",
+        f"- 简历模板：{choice.get('selected') or '未选择'}"
+        f"（来源：{tpl.source_label(str(choice.get('source') or ''))}）",
         f"- 综合匹配分（代码复算）：{audit.computed_overall}",
         f"- {coverage.summary()}",
         f"- {audit.summary()}",
@@ -431,25 +434,36 @@ def tool_calculate_fit(session: RunSession, params: dict[str, Any]) -> str:
 
 
 def tool_list_templates(session: RunSession, params: dict[str, Any]) -> str:
-    registry = _load_templates()
+    registry = tpl.load_registry()
     templates = registry.get("templates") or []
     lines = [f"{t.get('template_id')}: {t.get('description', '')} (v{t.get('version', '?')})" for t in templates]
     return "可选模板：\n" + "\n".join(lines) if lines else "模板注册表为空。"
 
 
 def tool_select_template(session: RunSession, params: dict[str, Any]) -> str:
-    registry = _load_templates()
-    templates = registry.get("templates") or []
-    wanted = str(params.get("template_id") or session.template_id or registry.get("default_template_id") or "")
-    selected = next((t for t in templates if t.get("template_id") == wanted), None)
-    if selected is None and templates:
-        selected = templates[0]
+    # 用户已经选过的模板优先于模型临时传参，避免模型擅自改版式。
+    wanted = str(session.template_id or params.get("template_id") or tpl.default_template_id())
+    session.template_id, selected, note = tpl.resolve(wanted)
     if selected is None:
-        return "错误：模板注册表为空，无法锁定模板。"
+        return f"错误：{note}"
     session.template = selected
-    session.template_id = str(selected.get("template_id") or "")
-    session.save_json("selected_template.json", selected)
-    return f"已锁定模板 {session.template_id} v{selected.get('version', '?')}，版式由模板固定，模型不得临时设计。"
+    choice = dict(session.template_choice or {})
+    source = str(choice.get("source") or ("request" if wanted else "default"))
+    choice.update(
+        {
+            "selected": session.template_id,
+            "source": source,
+            "selected_at": _now(),
+            "offered": choice.get("offered") or tpl.offered(),
+            "note": note,
+        }
+    )
+    session.template_choice = choice
+    session.save_json("selected_template.json", {**selected, "selection": choice})
+    return (
+        f"已锁定模板 {session.template_id} v{selected.get('version', '?')}"
+        f"（来源：{tpl.source_label(source)}），版式由模板固定，模型不得临时设计。"
+    )
 
 
 def tool_save_draft(session: RunSession, params: dict[str, Any]) -> str:
@@ -718,6 +732,7 @@ def run_react(
     run_id: str = "",
     use_model: bool = True,
     jd_breakdown: dict[str, Any] | None = None,
+    template_choice: dict[str, Any] | None = None,
 ) -> RunSession:
     session = RunSession(run_id or f"run-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}-{uuid4().hex[:6]}")
     session.jd_text = jd_text
@@ -725,6 +740,7 @@ def run_react(
     session.resume_text = resume_text
     session.template_id = template_id
     session.jd_breakdown = jd_breakdown
+    session.template_choice = dict(template_choice or {})
     session.goal = "生成事实可追溯、版式固定的简历与 6 类审计产物"
 
     no_progress = 0
@@ -822,6 +838,7 @@ def react_resume_executor(step_input: StepInput) -> StepOutput:
     resume_text = str(req.get("resume_text") or "")
     template_id = str(req.get("template_id") or "")
     jd_breakdown = req.get("_jd_breakdown")
+    template_choice = req.get("_template_choice")
     if not isinstance(jd_breakdown, dict):
         jd_breakdown = None
 
@@ -842,6 +859,7 @@ def react_resume_executor(step_input: StepInput) -> StepOutput:
         resume_text=resume_text or extracted.strip(),
         template_id=template_id,
         jd_breakdown=jd_breakdown,
+        template_choice=template_choice if isinstance(template_choice, dict) else None,
     )
 
     artifacts: list[File] = []

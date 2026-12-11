@@ -24,6 +24,7 @@ from agno.workflow.types import StepInput, StepOutput, UserInputField
 
 from agents.resume import jd_agent
 from workflows import evidence as ev
+from workflows import templates as tpl
 
 _MAX_QUESTIONS = 12
 
@@ -188,9 +189,11 @@ def _missing_requirements(jd: dict[str, Any], facts: list[dict[str, Any]]) -> li
 
 
 _BASE_USER_INPUT_MESSAGE = (
-    "关键事实缺失，请先补充真实事实（不会自动补全，也不会先写简历）。可逐条写“JD-XX: 事实描述”，没有就写“无”。"
+    "请补充关键事实（如有缺失）并选择简历模板。事实不会自动补全；模板留空则使用默认。"
+    "事实可逐条写“JD-XX: 事实描述”，没有就写“无”。"
 )
 _BASE_FIELD_DESCRIPTION = "补充的事实；每行形如 JD-03: 2022.7-2023.9 主导 Python 服务重构，P99 从 900ms 降到 120ms"
+_BASE_TEMPLATE_FIELD_DESCRIPTION = "请从上面的可选模板中填写一个 template_id；留空使用默认模板。"
 
 # Agno 的 AgentOS HTTP 路径每次请求都会 workflow.deep_copy()，它用 Step(**kwargs)
 # 重建 Step，只保留白名单属性（human_review 在其中，且是按引用共享的）。因此把
@@ -206,25 +209,35 @@ def register_fact_step(step: Step) -> None:
 
 
 def _refresh_pause_prompt(questions: list[str]) -> None:
-    """把本次预检发现的缺失事实写进当前 run 的 human_review，供暂停表单显示。"""
+    """把缺失事实与可选模板写进当前 run 的 human_review，供暂停表单显示。"""
     hr = _fact_step_human_review.get()
     if hr is None:
         return
+
+    options = tpl.options_text()
     if questions:
         listed = "\n".join(f"- {q}" for q in questions)
         hr.user_input_message = (
             "以下关键事实在事实库中缺失，请逐条补充真实经历/证据（不会自动补全，也不会先写简历）。"
-            "确实没有的请回复“无”：\n" + listed
+            "确实没有的请回复“无”：\n"
+            + listed
+            + "\n\n可选简历模板及其适用场景：\n"
+            + options
+            + "\n请同时选择模板；留空使用默认模板。"
         )
-        for field in hr.user_input_schema or []:
-            field.description = (
-                "对照上面列出的缺失事实补充；每行形如 JD-03: 2022.7-2023.9 主导 Python 服务重构，"
-                "P99 从 900ms 降到 120ms。没有就写“无”。"
-            )
+        fact_desc = (
+            "对照上面列出的缺失事实补充；每行形如 JD-03: 2022.7-2023.9 主导 Python 服务重构，"
+            "P99 从 900ms 降到 120ms。没有就写“无”。"
+        )
     else:
-        hr.user_input_message = _BASE_USER_INPUT_MESSAGE
-        for field in hr.user_input_schema or []:
-            field.description = _BASE_FIELD_DESCRIPTION
+        hr.user_input_message = _BASE_USER_INPUT_MESSAGE + "\n\n可选简历模板及其适用场景：\n" + options
+        fact_desc = _BASE_FIELD_DESCRIPTION
+
+    for field in hr.user_input_schema or []:
+        if getattr(field, "name", "") == "template_id":
+            field.description = "可选模板：\n" + options + "\n" + _BASE_TEMPLATE_FIELD_DESCRIPTION
+        else:
+            field.description = fact_desc
 
 
 def preflight_interview(step_input: StepInput) -> StepOutput:
@@ -262,11 +275,17 @@ def preflight_interview(step_input: StepInput) -> StepOutput:
             field_type="str",
             description=_BASE_FIELD_DESCRIPTION,
             required=True,
-        )
+        ),
+        UserInputField(
+            name="template_id",
+            field_type="str",
+            description=_BASE_TEMPLATE_FIELD_DESCRIPTION,
+            required=False,
+        ),
     ],
 )
 def collect_facts(step_input: StepInput) -> StepOutput:
-    """HITL：把用户补充写成新的事实库文件，并合并原事实，传给 ReAct。"""
+    """HITL：记录用户补充的事实与模板选择，合并原事实后传给 ReAct。"""
     req = _as_dict(step_input.previous_step_content)
     questions = req.pop("_preflight_questions", [])
     user_input = (step_input.additional_data or {}).get("user_input") or {}
@@ -307,7 +326,30 @@ def collect_facts(step_input: StepInput) -> StepOutput:
         json.dumps({"name": "supplemented", "facts": merged}, ensure_ascii=False, indent=2), encoding="utf-8"
     )
 
+    # 模板选择：显式请求优先，其次用户在暂停表单里填的 ID，最后默认模板。
+    # 无论哪种来源都写入 _template_choice，供 ReAct 落盘为可审计记录。
+    requested = str(req.get("template_id") or "").strip()
+    user_template = str(user_input.get("template_id") or "").strip()
+    if requested:
+        chosen_id, chosen, note = tpl.resolve(requested)
+        source = "request"
+    elif user_template:
+        chosen_id, chosen, note = tpl.resolve(user_template)
+        source = "user" if chosen and str(chosen.get("template_id") or "") == user_template else "default"
+    else:
+        chosen_id, chosen, note = tpl.resolve(None)
+        source = "default"
+
     req["profile_path"] = str(tmp)
+    req["template_id"] = chosen_id
+    req["_template_choice"] = {
+        "selected": chosen_id,
+        "source": source,
+        "requested": requested,
+        "user_input": user_template,
+        "offered": tpl.offered(),
+        "note": note,
+    }
     req["_hitl_questions"] = questions
     req["_hitl_supplement_count"] = len(added)
     return StepOutput(content=req)
