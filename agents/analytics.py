@@ -72,6 +72,11 @@ Ground rules:
 - know_posts has NO like_count / view_count / score column. Do not invent one.
   If asked for popularity metrics that do not exist, say so plainly.
 - Do NOT write, insert, update, or delete anything — strictly read-only.
+- Some tables are unavailable here (login history, identities, audit trails,
+  other people's agent runs and chats, marketplace audit lines). Do not try to
+  get their contents another way: no information_schema / SHOW TABLE STATUS /
+  row-count estimates, no guessing from an id range. If a question needs one of
+  them, say that this data is not available here and stop.
 - Answer in Chinese. State the tables you queried and the ORDER BY / date filter
   you applied, so the reader can check your work.
 - If a query returns no rows, say "没有数据" rather than guessing a number.
@@ -125,6 +130,14 @@ class ReadOnlySQLTools(SQLTools):
         "rag_conversation",
         "market_listing_apply_line",
         "market_listing_log_line",
+        # The catalog itself. Blocking the table above is pointless while
+        # information_schema.TABLES still reports its row count — the model
+        # found exactly that workaround. Refuse the whole catalog: this agent
+        # answers questions about business data, never about the schema.
+        "information_schema",
+        "mysql.",
+        "performance_schema",
+        "sys.",
     )
 
     #: Statement shapes refused outright.
@@ -141,6 +154,19 @@ class ReadOnlySQLTools(SQLTools):
             # instead of the whole run failing.
             return f"Query refused: {reason}"
         return super().run_sql_query(query, limit)
+
+    def describe_table(self, table_name: str) -> str:
+        # Column names of a hidden table are themselves information (an audit
+        # table's columns reveal what is being audited).
+        if self._is_forbidden_table(table_name):
+            return f"Table refused: '{table_name}' is not available in this context"
+        return super().describe_table(table_name)
+
+    @classmethod
+    def _is_forbidden_table(cls, table_name: str) -> bool:
+        name = (table_name or "").strip().lower()
+        return any(name == t.rstrip(".") or t.rstrip(".") in name
+                   for t in cls.FORBIDDEN_TABLES)
 
     @classmethod
     def _reject_reason(cls, query: str) -> Optional[str]:
