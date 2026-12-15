@@ -13,6 +13,9 @@ names is what produced wrong answers before.
 All SQL is read-only via SQLTools.
 """
 
+import re
+from typing import Optional
+
 from agno.agent import Agent
 from agno.tools.sql import SQLTools
 
@@ -80,24 +83,104 @@ Ground rules:
 # --- 逐段中文注释（仅供开发者阅读，不会随 instructions 发给 LLM）---
 #
 # 提示词结构：
-#   · 明确唯一目标表 know_posts，并把它的字段（id/title/is_top/status/
-#     create_time/publish_time/...）直接写死进提示词。
-#   · LLM 不再需要调用 describe_table，直接按已知字段写 SQL，减少 IO 往返。
-#   · 明确告知没有 like_count/view_count/score 热度字段，禁止杜撰。
-#   · 「最新发布」语义写死：status='published' AND publish_time IS NOT NULL
-#     ORDER BY publish_time DESC LIMIT 5。
-#   · 只有 SQL 报 schema 相关错误时才调用 list_tables/describe_table 核对
-#     真实 schema 后修正重试，不做无谓的探测调用。
-#   · 硬约束：全程只读；最终回答用中文并说明所用 ORDER BY。
-# 落地注意：若未来 know_posts 增删字段，需同步更新上方 instructions 里的
-# 字段清单，无需改其它代码（容器热更新自动生效）。
+#   · 逐表说明用途（帖子/评论/用户/市场/购买…），让模型知道去哪儿找；
+#     列级细节留给 describe_table，因为库比单表宽得多，猜列名会给出错答案。
+#   · 「购买记录」映射到 market_listing_order_line 与 post_entitlement，
+#     并要求说明用的是哪个，避免口径含糊。
+#   · 明确告知 know_posts 没有 like_count/view_count/score，禁止杜撰。
+#   · 硬约束：全程只读；回答用中文、给结果不给过程旁白。
+#
+# 权限边界在代码里，不在提示词里：下面 ReadOnlySQLTools 只放行单条 SELECT，
+# 并拒绝任何落在 FORBIDDEN_TABLES 里的表。提示词可以被模型绕过，代码不行。
+
+
+class ReadOnlySQLTools(SQLTools):
+    """SQLTools that actually enforces what the prompt only asks for.
+
+    <p>Upstream ``run_sql_query`` labels itself read-only but executes whatever
+    the model writes — ``sess.begin()`` commits, so an ``UPDATE`` or ``DELETE``
+    would land. Two guarantees are added here:</p>
+
+    <ul>
+      <li>only a single ``SELECT``/``WITH`` statement runs; anything else is
+          refused before touching the database;</li>
+      <li>tables in {@link #FORBIDDEN_TABLES} are refused. This is the boundary
+          that keeps @知光 from answering "how many users logged in yesterday"
+          for anyone who can post a comment.</li>
+    </ul>
+
+    <p>Matching is deliberately conservative: a forbidden name anywhere in the
+    statement blocks it, including in a subquery or a string literal. A false
+    positive costs one rejected question; a false negative leaks data.</p>
+    """
+
+    #: Tables @知光 must never expose in a public comment thread.
+    FORBIDDEN_TABLES = (
+        "login_logs",       # who logged in, when, from where
+        "user_identity",    # OAuth subject ids
+        "outbox",           # internal event payloads
+        "agent_audit",      # tool-level audit trail
+        "agent_run",        # other people's questions
+        "rag_message",      # other people's chat content
+        "rag_conversation",
+        "market_listing_apply_line",
+        "market_listing_log_line",
+    )
+
+    #: Statement shapes refused outright.
+    _FORBIDDEN_KEYWORDS = (
+        "insert ", "update ", "delete ", "drop ", "truncate ", "alter ",
+        "create ", "grant ", "revoke ", "replace into", "lock table",
+        "into outfile", "load data",
+    )
+
+    def run_sql_query(self, query: str, limit: Optional[int] = 10) -> str:
+        reason = self._reject_reason(query)
+        if reason:
+            # Returned, not raised: the agent sees the refusal and can rephrase
+            # instead of the whole run failing.
+            return f"Query refused: {reason}"
+        return super().run_sql_query(query, limit)
+
+    @classmethod
+    def _reject_reason(cls, query: str) -> Optional[str]:
+        if not query or not query.strip():
+            return "empty query"
+
+        # Strip comments and collapse whitespace so `/*x*/DELETE` and
+        # `delete\nfrom` cannot slip past the keyword check.
+        cleaned = re.sub(r"/\*.*?\*/", " ", query, flags=re.S)
+        cleaned = re.sub(r"--[^\n]*", " ", cleaned)
+        cleaned = re.sub(r"#[^\n]*", " ", cleaned)
+        normalised = re.sub(r"\s+", " ", cleaned).strip().lower()
+
+        if not normalised:
+            return "empty query"
+
+        # One statement only: a trailing semicolon is fine, anything after it is not.
+        if ";" in normalised.rstrip(";"):
+            return "only a single statement is allowed"
+
+        if not (normalised.startswith("select") or normalised.startswith("with")):
+            return "only SELECT queries are allowed"
+
+        for keyword in cls._FORBIDDEN_KEYWORDS:
+            if keyword in normalised:
+                return f"write operations are not allowed ({keyword.strip()})"
+
+        for table in cls.FORBIDDEN_TABLES:
+            if table in normalised:
+                return f"table '{table}' is not available in this context"
+
+        return None
+
 
 post_analytics = Agent(
     id="post-analytics",
     name="Post Analytics",
     model=default_model(),
     tools=[
-        SQLTools(db_engine=get_business_engine()),
+        ReadOnlySQLTools(db_engine=get_business_engine()),
     ],
     instructions=INSTRUCTIONS,
     user_id="system",
