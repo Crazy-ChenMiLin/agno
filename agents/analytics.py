@@ -72,6 +72,9 @@ Ground rules:
 - Answer in Chinese. State the tables you queried and the ORDER BY / date filter
   you applied, so the reader can check your work.
 - If a query returns no rows, say "没有数据" rather than guessing a number.
+- Answer with the result only. Do not narrate your process ("I'll first check
+  the schema", "现在查询…"), do not mention tools, and do not describe what you
+  are about to do — the reader sees just the final answer in a comment box.
 """
 
 # --- 逐段中文注释（仅供开发者阅读，不会随 instructions 发给 LLM）---
