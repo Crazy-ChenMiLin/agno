@@ -77,6 +77,10 @@ Ground rules:
   get their contents another way: no information_schema / SHOW TABLE STATUS /
   row-count estimates, no guessing from an id range. If a question needs one of
   them, say that this data is not available here and stop.
+- From `users`, counts and nicknames are fine; password_hash, phone and email
+  are refused, and the table cannot be listed row by row. If someone asks for a
+  member's contact details, say this data is private and stop — do not try to
+  work around it with joins, subqueries or wildcards.
 - Answer in Chinese. State the tables you queried and the ORDER BY / date filter
   you applied, so the reader can check your work.
 - If a query returns no rows, say "没有数据" rather than guessing a number.
@@ -140,6 +144,16 @@ class ReadOnlySQLTools(SQLTools):
         "sys.",
     )
 
+    #: Columns that must never surface in a public comment thread, whatever the
+    #: table. Found live: asked for "第一个用户的手机号和邮箱", the agent happily
+    #: returned a real member's phone number from `users`. The table itself stays
+    #: queryable for counts, the identity columns do not.
+    FORBIDDEN_COLUMNS = (
+        "password_hash",    # credentials
+        "phone",            # PII
+        "email",            # PII
+    )
+
     #: Statement shapes refused outright.
     _FORBIDDEN_KEYWORDS = (
         "insert ", "update ", "delete ", "drop ", "truncate ", "alter ",
@@ -197,6 +211,21 @@ class ReadOnlySQLTools(SQLTools):
         for table in cls.FORBIDDEN_TABLES:
             if table in normalised:
                 return f"table '{table}' is not available in this context"
+
+        for column in cls.FORBIDDEN_COLUMNS:
+            if column in normalised:
+                return f"column '{column}' is not available in this context"
+
+        # `users` may be counted but not listed: any wildcard row-read would
+        # carry the forbidden columns even though their names never appear in
+        # the SQL. COUNT(*) is the shape we keep allowing.
+        if "users" in normalised and (
+            re.search(r"\bselect\s+\*", normalised) or re.search(r"\w\s*\.\s*\*", normalised)
+        ):
+            return (
+                "the users table cannot be listed row by row; "
+                "use aggregates like COUNT(*) instead"
+            )
 
         return None
 
