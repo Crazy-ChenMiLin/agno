@@ -11,6 +11,7 @@ Preflight fact interview (spec §8.5)
 - 用户补充的事实存进一个新的事实库 JSON，并把它的路径传给 ReAct 的 profile_path。
 """
 
+import asyncio
 import hashlib
 import json
 import tempfile
@@ -240,8 +241,16 @@ def _refresh_pause_prompt(questions: list[str]) -> None:
             field.description = fact_desc
 
 
-def preflight_interview(step_input: StepInput) -> StepOutput:
-    """预检：拆解 JD 一次，判定必须项缺失，并把拆解结果随输入传给 ReAct 复用。"""
+async def preflight_interview(step_input: StepInput) -> StepOutput:
+    """预检：拆解 JD 一次，判定必须项缺失，并把拆解结果随输入传给 ReAct 复用。
+
+    同步的 jd_agent.run 会阻塞 AgentOS 事件循环，放到线程里跑。否则一次简历
+    生成期间 AgentOS 的 HTTP 都不响应，前端轮询会卡住甚至撞 Cloudflare 524。
+    """
+    return await asyncio.to_thread(_preflight_interview_sync, step_input)
+
+
+def _preflight_interview_sync(step_input: StepInput) -> StepOutput:
     req = _request(step_input)
     jd_text = str(req.get("jd_text") or "").strip()
     profile_path = str(req.get("profile_path") or "")

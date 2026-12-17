@@ -14,6 +14,7 @@ Every turn is appended to ``trace.jsonl``. Six artifact types are written to
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -827,8 +828,14 @@ def _executor_payload(content: Any) -> dict[str, Any]:
     return {}
 
 
-def react_resume_executor(step_input: StepInput) -> StepOutput:
-    """Single workflow step that drives the whole ReAct loop."""
+async def react_resume_executor(step_input: StepInput) -> StepOutput:
+    """Single workflow step that drives the whole ReAct loop.
+
+    run_react calls the model synchronously; executing it directly on the
+    AgentOS event loop freezes every HTTP route for the duration of the
+    generation (polling then times out / hits Cloudflare 524). Run it in a
+    worker thread so status requests stay responsive while the loop works.
+    """
     # step_input.input 始终是 workflow 的原始输入；预检拆解结果与 HITL 补充后的
     # 事实库路径都在 previous_step_content（上一步 collect_facts 的输出）里。
     # 合并时以上一步输出为准，这样 ReAct 用到的是共享拆解 + 用户补齐的事实库。
@@ -853,7 +860,8 @@ def react_resume_executor(step_input: StepInput) -> StepOutput:
         elif isinstance(content, str):
             extracted += "\n" + content
 
-    session = run_react(
+    session = await asyncio.to_thread(
+        run_react,
         jd_text=jd_text,
         profile_path=profile_path,
         resume_text=resume_text or extracted.strip(),
