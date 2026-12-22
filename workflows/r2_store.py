@@ -34,7 +34,7 @@ def configured() -> bool:
 
 
 def _client() -> Any:
-    import boto3
+    import boto3  # type: ignore[import-untyped]
 
     return boto3.client(
         "s3",

@@ -12,7 +12,6 @@ optionally runs EXPLAIN FORMAT=JSON before judging; it never executes DML.
 import json
 import re
 from pathlib import Path
-from typing import Optional
 
 from agno.agent import Agent
 from agno.skills import LocalSkills, Skills
@@ -144,7 +143,7 @@ class SQLReviewTools(Toolkit):
             return f"Error running EXPLAIN: {exc}"
 
     @staticmethod
-    def _check_statement(sql: str) -> tuple[Optional[str], str]:
+    def _check_statement(sql: str) -> tuple[str | None, str]:
         if not sql or not sql.strip():
             return "empty SQL", ""
         if _PLACEHOLDER.search(sql):

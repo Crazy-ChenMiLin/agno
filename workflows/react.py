@@ -760,13 +760,14 @@ def run_react(
             )
             break
 
+        decision: ReActDecision | None
         if force_fallback:
-            decision = _fallback(session)
             force_fallback = False
+            decision = _fallback(session)
         else:
             decision = _decide(session) if use_model else None
-            if decision is None:
-                decision = _fallback(session)
+        if decision is None:
+            decision = _fallback(session)
 
         # A tool that already succeeded never needs re-running. If the model
         # picks one again, swap in the deterministic next unfinished step so we

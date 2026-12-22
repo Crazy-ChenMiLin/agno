@@ -14,7 +14,6 @@ All SQL is read-only via SQLTools.
 """
 
 import re
-from typing import Optional
 
 from agno.agent import Agent
 from agno.tools.sql import SQLTools
@@ -125,12 +124,12 @@ class ReadOnlySQLTools(SQLTools):
 
     #: Tables @知光 must never expose in a public comment thread.
     FORBIDDEN_TABLES = (
-        "login_logs",       # who logged in, when, from where
-        "user_identity",    # OAuth subject ids
-        "outbox",           # internal event payloads
-        "agent_audit",      # tool-level audit trail
-        "agent_run",        # other people's questions
-        "rag_message",      # other people's chat content
+        "login_logs",  # who logged in, when, from where
+        "user_identity",  # OAuth subject ids
+        "outbox",  # internal event payloads
+        "agent_audit",  # tool-level audit trail
+        "agent_run",  # other people's questions
+        "rag_message",  # other people's chat content
         "rag_conversation",
         "market_listing_apply_line",
         "market_listing_log_line",
@@ -149,19 +148,29 @@ class ReadOnlySQLTools(SQLTools):
     #: returned a real member's phone number from `users`. The table itself stays
     #: queryable for counts, the identity columns do not.
     FORBIDDEN_COLUMNS = (
-        "password_hash",    # credentials
-        "phone",            # PII
-        "email",            # PII
+        "password_hash",  # credentials
+        "phone",  # PII
+        "email",  # PII
     )
 
     #: Statement shapes refused outright.
     _FORBIDDEN_KEYWORDS = (
-        "insert ", "update ", "delete ", "drop ", "truncate ", "alter ",
-        "create ", "grant ", "revoke ", "replace into", "lock table",
-        "into outfile", "load data",
+        "insert ",
+        "update ",
+        "delete ",
+        "drop ",
+        "truncate ",
+        "alter ",
+        "create ",
+        "grant ",
+        "revoke ",
+        "replace into",
+        "lock table",
+        "into outfile",
+        "load data",
     )
 
-    def run_sql_query(self, query: str, limit: Optional[int] = 10) -> str:
+    def run_sql_query(self, query: str, limit: int | None = 10) -> str:
         reason = self._reject_reason(query)
         if reason:
             # Returned, not raised: the agent sees the refusal and can rephrase
@@ -179,11 +188,10 @@ class ReadOnlySQLTools(SQLTools):
     @classmethod
     def _is_forbidden_table(cls, table_name: str) -> bool:
         name = (table_name or "").strip().lower()
-        return any(name == t.rstrip(".") or t.rstrip(".") in name
-                   for t in cls.FORBIDDEN_TABLES)
+        return any(name == t.rstrip(".") or t.rstrip(".") in name for t in cls.FORBIDDEN_TABLES)
 
     @classmethod
-    def _reject_reason(cls, query: str) -> Optional[str]:
+    def _reject_reason(cls, query: str) -> str | None:
         if not query or not query.strip():
             return "empty query"
 
@@ -222,10 +230,7 @@ class ReadOnlySQLTools(SQLTools):
         if "users" in normalised and (
             re.search(r"\bselect\s+\*", normalised) or re.search(r"\w\s*\.\s*\*", normalised)
         ):
-            return (
-                "the users table cannot be listed row by row; "
-                "use aggregates like COUNT(*) instead"
-            )
+            return "the users table cannot be listed row by row; use aggregates like COUNT(*) instead"
 
         return None
 

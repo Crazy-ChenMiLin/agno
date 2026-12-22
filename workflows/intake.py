@@ -22,6 +22,7 @@ from typing import Any
 from agno.workflow.decorators import pause
 from agno.workflow.step import Step
 from agno.workflow.types import StepInput, StepOutput, UserInputField
+from pydantic import BaseModel
 
 from agents.resume import jd_agent
 from workflows import evidence as ev
@@ -40,7 +41,7 @@ def _as_dict(content: Any) -> dict[str, Any]:
 
 def _request(step_input: StepInput) -> dict[str, Any]:
     raw = step_input.input
-    if hasattr(raw, "model_dump"):
+    if isinstance(raw, BaseModel):
         return raw.model_dump(exclude_none=True)
     if isinstance(raw, dict):
         return raw

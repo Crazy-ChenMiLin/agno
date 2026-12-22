@@ -94,8 +94,8 @@ def register_cjk_font(preferred: str | None = None) -> str | None:
     """注册中文 CID 字体；preferred 优先，不可用时按候选列表兜底。"""
     global _font_cache
     try:
-        from reportlab.pdfbase import pdfmetrics
-        from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+        from reportlab.pdfbase import pdfmetrics  # type: ignore[import-untyped]
+        from reportlab.pdfbase.cidfonts import UnicodeCIDFont  # type: ignore[import-untyped]
     except Exception:  # noqa: BLE001 - reportlab 未安装
         return None
 
@@ -132,11 +132,11 @@ def render_resume_pdf(
     """
     from xml.sax.saxutils import escape
 
-    from reportlab.lib import pagesizes
-    from reportlab.lib.pagesizes import A4
-    from reportlab.lib.styles import ParagraphStyle
-    from reportlab.lib.units import cm
-    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+    from reportlab.lib import pagesizes  # type: ignore[import-untyped]
+    from reportlab.lib.pagesizes import A4  # type: ignore[import-untyped]
+    from reportlab.lib.styles import ParagraphStyle  # type: ignore[import-untyped]
+    from reportlab.lib.units import cm  # type: ignore[import-untyped]
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer  # type: ignore[import-untyped]
 
     cfg = TemplateConfig.from_template(template)
     font = register_cjk_font(cfg.font_name)
@@ -264,8 +264,10 @@ def draft_to_text(
         return lines
 
     def item_block(items: object) -> list[str]:
+        if not isinstance(items, list):
+            return []
         result: list[str] = []
-        for item in items or []:
+        for item in items:
             result.extend(item_lines(item))
         return result
 

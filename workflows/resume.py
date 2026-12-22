@@ -358,13 +358,12 @@ def render_and_check(step_input: StepInput) -> StepOutput:
     cards = _cards_from(audit)
     requirements = [evidence.JdRequirement(**item) for item in audit.get("requirements") or [] if item.get("id")]
     corpus = _to_json(step_input.get_step_content(STEP_RESUME_TEXT))
-    draft = step_input.get_step_content(STEP_DRAFT)
+    draft_dict = _as_dict(step_input.get_step_content(STEP_DRAFT))
 
-    warnings = evidence.draft_warnings(draft, cards, requirements, corpus)
-    text = pdf.draft_to_text(draft)
+    warnings = evidence.draft_warnings(draft_dict, cards, requirements, corpus)
+    text = pdf.draft_to_text(draft_dict)
 
     resume = _step_dict(step_input, STEP_RESUME)
-    draft_dict = _as_dict(draft)
     name = str(draft_dict.get("name") or resume.get("name") or "").strip()
     role = (
         _request_field(step_input, "target_role")

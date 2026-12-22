@@ -42,9 +42,9 @@ def build_business_db_url() -> str:
     if _missing_business_vars():
         return "mysql+pymysql://unconfigured:unconfigured@127.0.0.1:3306/unconfigured"
 
-    host = getenv("BUSINESS_MYSQL_HOST")
-    user = getenv("BUSINESS_MYSQL_USER")
-    database = getenv("BUSINESS_MYSQL_DATABASE")
+    host = getenv("BUSINESS_MYSQL_HOST") or ""
+    user = getenv("BUSINESS_MYSQL_USER") or ""
+    database = getenv("BUSINESS_MYSQL_DATABASE") or ""
     password = getenv("BUSINESS_MYSQL_PASSWORD", "")
     port = getenv("BUSINESS_MYSQL_PORT", "3306")  # port/password have generic defaults
 
