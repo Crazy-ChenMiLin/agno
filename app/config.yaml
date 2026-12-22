@@ -30,3 +30,9 @@ manifest:
     quick_prompts:
       - "我下面粘岗位 JD，同时上传我的简历文件，请生成优化后的简历草稿和 PDF。"
       - "拆解这个 JD 的要求，并告诉我我的简历哪些点有证据支撑、哪些缺失。"
+  sql-reviewer:
+    description: "审查 CI 中的 SQL / Mapper 变更：查表结构与 EXPLAIN，按索引规则给出 APPROVE / WARN / REJECT 结论。"
+    quick_prompts:
+      - "审查下面这段 SQL 或 Mapper diff，给出 APPROVE / WARN / REJECT 结论。"
+      - "这条 SQL 为什么没用索引？先查表结构，再用 EXPLAIN 验证。"
+      - "这个查询需要新增索引吗？请结合已有索引和写入代价给出建议。"

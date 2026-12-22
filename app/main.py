@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from agents.analytics import post_analytics
+from agents.sql_reviewer import sql_reviewer
 from agents.zhiguang import zhiguang_agent
 
 # from agents.engineers import create_claude_engineer
@@ -48,6 +49,7 @@ agent_os = AgentOS(
     knowledge=[shared_knowledge],
     agents=[
         post_analytics,
+        sql_reviewer,
         zhiguang_agent,
         # create_claude_engineer(),
         # create_codex_engineer(),
